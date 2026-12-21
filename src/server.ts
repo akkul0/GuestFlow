@@ -8,7 +8,7 @@ import { logger } from './config/logger'
 
 const start = async () => {
   try {
-    console.log('Starting GuestFlow API...')
+    console.log('StayLine API başlıyor...')
     console.log('NODE_ENV:', process.env.NODE_ENV)
     console.log('PORT:', process.env.PORT)
     console.log('DATABASE_URL exists:', !!process.env.DATABASE_URL)
@@ -16,8 +16,7 @@ const start = async () => {
     console.log('JWT_SECRET exists:', !!process.env.JWT_SECRET)
 
     // ENCRYPTION_KEY tanımlı ama hatalıysa (32 karakterden kısa) sunucu HİÇ açılmaz:
-    // yanlış anahtarla açılıp token'ları çözemeyen bir sunucudansa, Railway'in
-    // eski sağlıklı sürümde kalması iyidir.
+    // yanlış anahtarla açılıp token'ları çözemeyen bir sunucudan iyidir.
     const encryption = assertEncryptionConfig()
     console.log('ENCRYPTION_KEY exists:', encryption.enabled)
 
@@ -38,10 +37,24 @@ const start = async () => {
     // Zamanlanmış işleri başlat (yorum çekimleri, gece raporu, temizlik).
     // NOT: startCronJobs daha önce yazılmış ama hiç ÇAĞRILMAMIŞTI — bu satır
     // olmadan 23:55 rapor işi dahil hiçbir zamanlanmış iş çalışmıyordu.
-    startCronJobs(app)
+    const jobs = startCronJobs(app)
 
-    logger.info(`🚀 GuestFlow API running on http://${host}:${port}`)
-    logger.info(`📚 Swagger docs: http://${host}:${port}/docs`)
+    // Düzgün kapanış: yeni istek alınmaz, işlenmekte olan misafir mesajı biter,
+    // bağlantılar kapanır. Eskiden her güncellemede cevap yarıda kesilebiliyordu.
+    let closing = false
+    const shutdown = async (signal: string) => {
+      if (closing) return
+      closing = true
+      logger.info({ signal }, 'Sunucu kapanıyor')
+      setTimeout(() => process.exit(1), 25_000).unref()
+      for (const job of Object.values(jobs)) job.stop()
+      await app.close().catch((err) => logger.error({ err }, 'Kapanış hatası'))
+      process.exit(0)
+    }
+    process.on('SIGTERM', () => void shutdown('SIGTERM'))
+    process.on('SIGINT', () => void shutdown('SIGINT'))
+
+    logger.info(`StayLine API çalışıyor: http://${host}:${port}`)
   } catch (err) {
     console.error('Failed to start server:', err)
     logger.error(err)
@@ -49,10 +62,9 @@ const start = async () => {
   }
 }
 
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('Unhandled Rejection at:', promise, 'reason:', reason)
-  logger.error({ reason }, 'Unhandled rejection')
-  process.exit(1)
+// Tek bir isteğin yakalanmamış hatası bütün otellerin sunucusunu düşürmesin
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: reason }, 'Yakalanmamış hata')
 })
 
 process.on('uncaughtException', (err) => {

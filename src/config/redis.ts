@@ -16,10 +16,16 @@ export const redisPlugin = fp(async (app: FastifyInstance) => {
     lazyConnect: true,
     enableOfflineQueue: false,
     connectTimeout: 10000,
-    retryStrategy: (times) => {
-      if (times > 3) return null
-      return Math.min(times * 200, 2000)
-    },
+    // Vazgeçmeden dener. Eskiden 3 denemeden sonra bırakıyordu: Redis kısa süre
+    // yeniden başlasa API yeniden başlatılana kadar önbelleksiz kalıyordu.
+    retryStrategy: (times) => Math.min(times * 200, 5000),
+  })
+
+  let lastErrorAt = 0
+  redis.on('error', (err) => {
+    if (Date.now() - lastErrorAt < 60_000) return
+    lastErrorAt = Date.now()
+    app.log.error({ err: err.message }, 'Redis bağlantı hatası')
   })
 
   try {
@@ -32,6 +38,7 @@ export const redisPlugin = fp(async (app: FastifyInstance) => {
   app.decorate('redis', redis)
 
   app.addHook('onClose', async () => {
-    await redis.quit().catch(() => {})
+    if (redis.status === 'ready') await redis.quit().catch(() => {})
+    else redis.disconnect()
   })
 })

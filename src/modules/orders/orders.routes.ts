@@ -1,7 +1,10 @@
 import { FastifyInstance } from 'fastify'
 import { authenticate, requireRole, departmentScopeOf } from '../../common/guards/auth.guard'
 import type { JwtPayload } from '../../common/guards/auth.guard'
-import { slaTimestampsFor } from './sla.service'
+import { slaTimestampsFor } from './sla-stamps'
+import { createOrder } from './order.service'
+import { getOnShiftUsers } from '../../common/utils/on-shift'
+import { publish } from '../realtime/events'
 import { createError } from '../../common/utils/errors'
 import { z } from 'zod'
 
@@ -70,103 +73,6 @@ const updateDepartmentSchema = z.object({
    Manuel eklenen/guncellenen bir departmanin anahtar kelimeleri,
    diger departmanlarda da varsa -> digerlerinden silinir.
    Boylece her kelime tek departmana ait olur, AI'in kafasi karismaz. */
-/**
- * Belirli bir zamanda (at) bir departmanda vardiyada olan çalışanları döndürür.
- * Gece aşırı vardiyaları (orn. 22:00-06:00) da doğru hesaplar.
- * Döner: [{ id, firstName, lastName, whatsappPhone }]
- */
-async function getOnShiftUsers(
-  app: FastifyInstance,
-  hotelId: string,
-  departmentId: string,
-  at: Date,
-): Promise<{ id: string; firstName: string; lastName: string; whatsappPhone: string | null }[]> {
-  // Yerel saat dilimi: otelin saati. Basitlik icin sunucu UTC + Istanbul (UTC+3).
-  // at'i Istanbul yerel zamanina cevir.
-  const TZ_OFFSET_MIN = 3 * 60 // Europe/Istanbul = UTC+3
-  const local = new Date(at.getTime() + TZ_OFFSET_MIN * 60 * 1000)
-  const minutesNow = local.getUTCHours() * 60 + local.getUTCMinutes()
-
-  // Bugünün gün başı (yerel) - UTC date olarak
-  const todayStr = local.toISOString().slice(0, 10) // YYYY-MM-DD
-  const today = new Date(todayStr + 'T00:00:00.000Z')
-  const yesterday = new Date(today)
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1)
-
-  // Departmanın aktif vardiyaları
-  const shifts = await app.prisma.shift.findMany({
-    where: { hotelId, departmentId, isActive: true },
-  })
-
-  // Şu anki dakikaya denk gelen vardiyaları bul.
-  // Normal vardiya: start <= now < end
-  // Gece aşırı (end <= start): now >= start VEYA now < end
-  const matchingNormal: string[] = [] // bugun atama aranacak vardiyalar
-  const matchingOvernightToday: string[] = [] // bugun baslayan gece vardiyasi (now >= start)
-  const matchingOvernightYesterday: string[] = [] // dun baslayan gece vardiyasi (now < end)
-
-  for (const s of shifts) {
-    const overnight = s.endMinutes <= s.startMinutes
-    if (!overnight) {
-      if (minutesNow >= s.startMinutes && minutesNow < s.endMinutes) {
-        matchingNormal.push(s.id)
-      }
-    } else {
-      // gece asiri
-      if (minutesNow >= s.startMinutes) {
-        // aksamdan gece yarisina: bugunku atama
-        matchingOvernightToday.push(s.id)
-      }
-      if (minutesNow < s.endMinutes) {
-        // gece yarisindan sabaha: dunku atama
-        matchingOvernightYesterday.push(s.id)
-      }
-    }
-  }
-
-  const userIds = new Set<string>()
-
-  // Bugun atanmis (normal + bugun baslayan gece)
-  const todayShiftIds = [...matchingNormal, ...matchingOvernightToday]
-  if (todayShiftIds.length > 0) {
-    const assigns = await app.prisma.shiftAssignment.findMany({
-      where: {
-        hotelId,
-        departmentId,
-        date: today,
-        status: 'SCHEDULED',
-        shiftId: { in: todayShiftIds },
-      },
-      select: { userId: true },
-    })
-    assigns.forEach((a) => userIds.add(a.userId))
-  }
-
-  // Dun atanmis (dun baslayan gece vardiyasi, simdi sabah saatleri)
-  if (matchingOvernightYesterday.length > 0) {
-    const assigns = await app.prisma.shiftAssignment.findMany({
-      where: {
-        hotelId,
-        departmentId,
-        date: yesterday,
-        status: 'SCHEDULED',
-        shiftId: { in: matchingOvernightYesterday },
-      },
-      select: { userId: true },
-    })
-    assigns.forEach((a) => userIds.add(a.userId))
-  }
-
-  if (userIds.size === 0) return []
-
-  // Kullanicilarin bilgilerini al
-  const users = await app.prisma.user.findMany({
-    where: { id: { in: [...userIds] }, hotelId, isActive: true },
-    select: { id: true, firstName: true, lastName: true, whatsappPhone: true },
-  })
-  return users
-}
-
 function parseKeywords(raw?: string | null): string[] {
   if (!raw) return []
   return raw
@@ -178,6 +84,12 @@ function parseKeywords(raw?: string | null): string[] {
 function keywordsToString(list: string[]): string {
   return list.join(', ')
 }
+
+const orderInclude = {
+  department: { select: { id: true, name: true, key: true } },
+  guest: { select: { id: true, firstName: true, lastName: true } },
+  handledBy: { select: { id: true, firstName: true, lastName: true } },
+} as const
 
 export async function ordersRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -332,10 +244,7 @@ export async function ordersRoutes(app: FastifyInstance) {
         where,
         orderBy: { createdAt: 'desc' },
         take: 200,
-        include: {
-          department: { select: { id: true, name: true, key: true } },
-          guest: { select: { id: true, firstName: true, lastName: true } },
-        },
+        include: orderInclude,
       })
       return reply.send({ items })
     },
@@ -355,7 +264,6 @@ export async function ordersRoutes(app: FastifyInstance) {
       }
 
       // Departman bilgisini çöz: departmentId verildiyse onu kullan
-      let departmentId: string | null = null
       let departmentKey = body.departmentKey ?? 'OTHER'
 
       // Şef departman seçmediyse otomatik olarak kendi departmanına düşer
@@ -366,29 +274,21 @@ export async function ordersRoutes(app: FastifyInstance) {
           where: { id: effectiveDeptId, hotelId },
         })
         if (!dept) throw createError(404, 'Departman bulunamadı')
-        departmentId = dept.id
         departmentKey = dept.key
       }
 
-      const order = await app.prisma.order.create({
-        data: {
-          hotelId,
-          departmentId,
-          departmentKey,
-          requestText: body.requestText,
-          roomNumber: body.roomNumber,
-          guestId: body.guestId,
-          category: body.category ?? 'OTHER',
-          urgency: body.urgency ?? 'MEDIUM',
-          note: body.note,
-          status: 'OPEN',
-          source: 'MANUAL', // elle eklenen
-        },
-        include: {
-          department: { select: { id: true, name: true, key: true } },
-          guest: { select: { id: true, firstName: true, lastName: true } },
-        },
+      if (body.guestId) {
+        const guest = await app.prisma.guest.findFirst({ where: { id: body.guestId, hotelId }, select: { id: true } })
+        if (!guest) throw createError(404, 'Misafir bulunamadı')
+      }
+
+      // Ortak yoldan açılır: personele bildirim ve canlı güncelleme de gider.
+      // (Elle açılan taleplerde personele eskiden hiç bildirim gitmiyordu.)
+      const created = await createOrder(app, {
+        hotelId, text: body.requestText, departmentKey, urgency: body.urgency ?? 'MEDIUM', roomNumber: body.roomNumber || null,
+        guestId: body.guestId, category: body.category, note: body.note, source: 'MANUAL', isRequest: true, isComplaint: false,
       })
+      const order = await app.prisma.order.findUnique({ where: { id: created.id }, include: orderInclude })
 
       return reply.status(201).send(order)
     },
@@ -448,13 +348,16 @@ export async function ordersRoutes(app: FastifyInstance) {
           ...(body.urgency !== undefined && { urgency: body.urgency }),
           ...(body.note !== undefined && { note: body.note }),
           ...slaPatch,
+          ...(body.status === 'OPEN'
+            ? { handledById: null }
+            : body.status && !order.handledById
+              ? { handledById: request.user.sub }
+              : {}),
         },
-        include: {
-          department: { select: { id: true, name: true, key: true } },
-          guest: { select: { id: true, firstName: true, lastName: true } },
-        },
+        include: orderInclude,
       })
 
+      publish(hotelId, { type: 'order', id: updated.id, reason: 'updated', departmentId: updated.departmentId })
       return reply.send(updated)
     },
   })

@@ -11,7 +11,7 @@ import { FastifyInstance } from 'fastify'
 // YALNIZCA veritabanında tek otel varsa ve alan boşsa yazar. Birden fazla
 // otel varsa değerin hangi otele ait olduğu bilinemez — hiçbir şey yapmaz,
 // sadece uyarır. Aktarım bir kez olur; sonraki açılışlarda alan dolu olduğu
-// için dokunmaz. Aktarım loglandıktan sonra bu iki değişken Railway'den
+// için dokunmaz. Aktarım loglandıktan sonra bu iki değişken ortamdan
 // silinebilir.
 // ─────────────────────────────────────────────────────────────
 export async function backfillLegacyEnv(app: FastifyInstance): Promise<void> {
@@ -43,7 +43,7 @@ export async function backfillLegacyEnv(app: FastifyInstance): Promise<void> {
     await app.prisma.hotel.update({ where: { id: hotel.id }, data })
     app.log.info(
       { hotel: hotel.name, fields: Object.keys(data) },
-      'Eski global ayarlar otele aktarıldı — ELEVENLABS_AGENT_ID ve ORDER_TAKER_PHONE artık Railway\'den silinebilir',
+      'Eski global ayarlar otele aktarıldı — ELEVENLABS_AGENT_ID ve ORDER_TAKER_PHONE artık .env dosyasından silinebilir',
     )
   } catch (err) {
     // Aktarım başarısız olsa bile sunucu açılır; sesli asistan/yedek numara

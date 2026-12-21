@@ -18,6 +18,8 @@ import { AiService } from '../modules/ai/ai.service'
 import { pollFinishedCalls } from '../modules/voice/voice-poller.service'
 import { checkSlaBreaches } from '../modules/orders/sla.service'
 import { logger } from '../config/logger'
+import { localClock } from '../common/utils/time'
+import { runDuePmsSyncs } from '../modules/pms/sync.service'
 
 // ─────────────────────────────────────────────────────────────
 // ZAMANLANMIŞ İŞLER (tümü Europe/Istanbul saatiyle)
@@ -103,7 +105,7 @@ export function startCronJobs(app: FastifyInstance) {
           }
           try {
             // Yalnızca PAZAR gecesi haftalık trend eklenir (0 = Pazar)
-            const isSunday = new Date().getDay() === 0
+            const isSunday = localClock().weekday === 0
             const trend = isSunday ? await computeWeeklyTrend(app, hotel.id) : null
             const res = await buildAndMailDailyReport(app, aiService, hotel, analysis, trend)
             if (!res.ok) {
@@ -198,9 +200,29 @@ export function startCronJobs(app: FastifyInstance) {
       if (slaRunning) return
       slaRunning = true
       try {
-        await checkSlaBreaches(app)
+        await checkSlaBreaches(app).catch((err) => logger.error({ err }, 'SLA taraması başarısız'))
       } finally {
         slaRunning = false
+      }
+    },
+    null,
+    true,
+    'Europe/Istanbul',
+  )
+
+  // Her dakika: yarıda kalan mesajlar + oda bekleyen talepler, ve zamanı gelen
+  // PMS eşitlemeleri
+  let tickRunning = false
+  const tickJob = new CronJob(
+    '30 * * * * *',
+    async () => {
+      if (tickRunning) return
+      tickRunning = true
+      try {
+        await app.inbound.sweep().catch((err) => logger.error({ err }, 'Mesaj bakımı başarısız'))
+        await runDuePmsSyncs(app).catch((err) => logger.error({ err }, 'PMS eşitleme turu başarısız'))
+      } finally {
+        tickRunning = false
       }
     },
     null,
@@ -223,7 +245,7 @@ export function startCronJobs(app: FastifyInstance) {
   )
 
   logger.info(
-    'Cron jobs started: reviewMorning(09:00), reviewAfternoon(15:30), reviewNight(23:30+mail), voicePoll(2dk), sla(5dk), dailyReport(23:55), cleanup(02:00)',
+    'Cron jobs started: reviewMorning(09:00), reviewAfternoon(15:30), reviewNight(23:30+mail), voicePoll(2dk), sla(5dk), bakım+PMS(1dk), dailyReport(23:55), cleanup(02:00)',
   )
-  return { reviewMorning, reviewAfternoon, reviewNight, voicePollJob, slaJob, dailyReportJob, cleanupJob }
+  return { reviewMorning, reviewAfternoon, reviewNight, voicePollJob, slaJob, tickJob, dailyReportJob, cleanupJob }
 }

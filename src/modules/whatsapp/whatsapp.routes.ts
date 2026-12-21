@@ -1,6 +1,10 @@
 import crypto from 'crypto'
 import { FastifyInstance } from 'fastify'
-import { ChatService } from '../chat/chat.service'
+import type { InboundMessage } from '../chat/inbound'
+import { retryStaffMessage } from '../orders/notify-staff'
+import { handleStaffMessage } from '../orders/staff-inbox'
+import { publish } from '../realtime/events'
+import { graphUrl } from './graph'
 import { WhatsAppOnboardingService } from '../onboarding/whatsapp-onboarding.service'
 import { raiseAlertInBackground } from '../../common/utils/alerts'
 import { authenticate, requireRole } from '../../common/guards/auth.guard'
@@ -40,14 +44,55 @@ function verifyMetaSignature(
 
 async function resolveMediaUrl(accessToken: string, mediaId: string): Promise<string | undefined> {
   try {
-    const apiVersion = process.env.WA_API_VERSION ?? 'v21.0'
-    const res = await fetch(`https://graph.facebook.com/${apiVersion}/${mediaId}`, {
+    const res = await fetch(graphUrl(mediaId), {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
     })
     const data = await res.json() as any
     return data.url
   } catch {
     return undefined
+  }
+}
+
+interface ParsedMessage {
+  body: string
+  contentType: InboundMessage['contentType']
+  mediaId?: string
+  buttonId: string | null
+}
+
+/** Meta mesajını sadeleştirir; null = işlenecek bir şey yok. */
+export function parseMessage(m: any): ParsedMessage | null {
+  const base = { buttonId: null as string | null }
+  switch (m?.type) {
+    case 'text':
+      return m.text?.body?.trim() ? { ...base, body: m.text.body, contentType: 'TEXT' } : null
+    case 'image':
+      return { ...base, body: m.image?.caption ?? '', contentType: 'IMAGE', mediaId: m.image?.id }
+    case 'video':
+      return { ...base, body: m.video?.caption ?? '', contentType: 'VIDEO', mediaId: m.video?.id }
+    case 'audio':
+      return { ...base, body: '', contentType: 'AUDIO', mediaId: m.audio?.id }
+    case 'document':
+      return { ...base, body: m.document?.caption ?? m.document?.filename ?? '', contentType: 'DOCUMENT', mediaId: m.document?.id }
+    case 'sticker':
+      return { ...base, body: '', contentType: 'STICKER', mediaId: m.sticker?.id }
+    case 'location': {
+      const l = m.location ?? {}
+      const name = [l.name, l.address].filter(Boolean).join(', ')
+      return { ...base, body: `📍 Konum${name ? ` (${name})` : ''}: https://www.google.com/maps/search/?api=1&query=${l.latitude},${l.longitude}`, contentType: 'LOCATION' }
+    }
+    case 'button': // şablondaki hızlı yanıt düğmesi
+      return { body: m.button?.text ?? '', contentType: 'INTERACTIVE', buttonId: m.button?.payload ?? null }
+    case 'interactive': {
+      const r = m.interactive?.button_reply ?? m.interactive?.list_reply
+      return r ? { body: r.title ?? '', contentType: 'INTERACTIVE', buttonId: r.id ?? null } : null
+    }
+    case 'contacts':
+      return { ...base, body: `👤 Kişi kartı: ${(m.contacts ?? []).map((c: any) => c?.name?.formatted_name).filter(Boolean).join(', ')}`, contentType: 'TEXT' }
+    default:
+      return null // reaction, system, unsupported…
   }
 }
 
@@ -62,7 +107,6 @@ const MAX_WEBHOOK_ATTEMPTS = 5
 export const webhookMaintenance: { retry?: () => Promise<void> } = {}
 
 export async function whatsappRoutes(app: FastifyInstance) {
-  const chatService = new ChatService(app)
   const onboarding = new WhatsAppOnboardingService(app)
 
   // ── BİLDİRİM İŞLEME ─────────────────────────────────────
@@ -71,7 +115,7 @@ export async function whatsappRoutes(app: FastifyInstance) {
   // işleniyordu: art arda gelen ya da kesintiden sonra biriken mesajların
   // ilki dışındakiler sessizce kayboluyordu. Ayrıca aynı değişiklikte hem
   // durum hem mesaj varsa, durum bloğu return ettiği için mesaj atlanıyordu.
-  async function processStatuses(statuses: any[]) {
+  async function processStatuses(statuses: any[], retry = true) {
     for (const st of statuses) {
       const waId = st.id
       const statusStr = (st.status ?? '').toLowerCase()
@@ -110,13 +154,30 @@ export async function whatsappRoutes(app: FastifyInstance) {
         )
       }
 
+      if (newStatus === 'FAILED' && Number(st.errors?.[0]?.code) === 131047) {
+        await retryStaffMessage(app, waId).catch((err) => app.log.error({ err }, 'Personel şablonu denenemedi'))
+      }
+
       if (newStatus) {
         updateData.status = newStatus
+        // Meta bildirimleri sırasız gelebilir: "okundu"dan sonra gelen
+        // "iletildi" durumu geri almasın (panelde mavi tik griye dönüyordu).
+        const lowerThan: Record<string, ('PENDING' | 'SENT' | 'DELIVERED')[]> = {
+          SENT: ['PENDING'], DELIVERED: ['PENDING', 'SENT'], READ: ['PENDING', 'SENT', 'DELIVERED'], FAILED: ['PENDING', 'SENT'],
+        }
         try {
-          await app.prisma.message.updateMany({
-            where: { waMessageId: waId },
+          const { count } = await app.prisma.message.updateMany({
+            where: { waMessageId: waId, status: { in: lowerThan[newStatus] } },
             data: updateData,
           })
+          const row = await app.prisma.message.findUnique({ where: { waMessageId: waId }, select: { hotelId: true, conversationId: true } })
+          if (!row && retry) {
+            // "İletildi" bildirimi, biz mesaj kimliğini kaydetmeden gelebilir
+            setTimeout(() => void processStatuses([st], false).catch(() => {}), 3000).unref()
+          }
+          if (count) {
+            if (row) publish(row.hotelId, { type: 'conversation', id: row.conversationId, reason: 'updated' })
+          }
         } catch (e) {
           app.log.error({ err: e, waId }, 'Mesaj durumu güncellenemedi')
         }
@@ -144,34 +205,8 @@ export async function whatsappRoutes(app: FastifyInstance) {
       contacts?.[0]?.profile?.name ??
       ''
 
-    let msgBody = ''
-    let contentType: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'AUDIO' | 'VIDEO' = 'TEXT'
-    let mediaId: string | undefined
-    let mediaMimeType: string | undefined
-
-    if (message.type === 'text') {
-      msgBody = message.text?.body ?? ''
-      contentType = 'TEXT'
-    } else if (message.type === 'image') {
-      msgBody = message.image?.caption ?? ''
-      contentType = 'IMAGE'
-      mediaId = message.image?.id
-      mediaMimeType = message.image?.mime_type
-    } else if (message.type === 'video') {
-      msgBody = message.video?.caption ?? ''
-      contentType = 'VIDEO'
-      mediaId = message.video?.id
-      mediaMimeType = message.video?.mime_type
-    } else if (message.type === 'audio') {
-      contentType = 'AUDIO'
-      mediaId = message.audio?.id
-      mediaMimeType = message.audio?.mime_type
-    } else if (message.type === 'document') {
-      msgBody = message.document?.caption ?? message.document?.filename ?? ''
-      contentType = 'DOCUMENT'
-      mediaId = message.document?.id
-      mediaMimeType = message.document?.mime_type
-    }
+    const parsed = parseMessage(message)
+    if (!parsed) return // tepki (👍), sistem bildirimi vb.: cevap gerektirmez
 
     // ── OTEL ESLESTIRME ──────────────────────────────────────
     // Gelen mesaj, Meta'nin bildirdigi phone_number_id ile otele baglanir.
@@ -211,22 +246,26 @@ export async function whatsappRoutes(app: FastifyInstance) {
       return
     }
 
-    let mediaUrl: string | undefined
-    if (mediaId) {
-      mediaUrl = await resolveMediaUrl(targetHotel.waAccessToken ?? '', mediaId)
+    // Vardiyadaki personel otelin numarasına yazdıysa misafir gibi işleme.
+    // Aynı numarayla daha önce misafir sohbeti açılmışsa (ör. deneme yapan
+    // yönetici) düğme dışındaki mesajlar misafir mesajı sayılmaya devam eder.
+    const guestChat = await app.prisma.conversation.findUnique({
+      where: { hotelId_waContactId: { hotelId: targetHotel.id, waContactId: from } },
+      select: { deletedAt: true },
+    })
+    if (parsed.buttonId?.startsWith('order:') || !guestChat || guestChat.deletedAt) {
+      if (await handleStaffMessage(app, targetHotel.id, from, parsed.buttonId)) return
     }
 
-    await chatService.handleInboundMessage(targetHotel.id, {
+    await app.inbound.receive(targetHotel.id, {
       waContactId: from,
       waMessageId,
-      body: msgBody || (mediaId ? '[Medya]' : ''),
-      contentType,
-      displayName: profileName,
-      mediaUrl,
-      mediaContentType: mediaMimeType,
+      body: parsed.body,
+      contentType: parsed.contentType,
+      displayName: profileName || undefined,
+      mediaUrl: parsed.mediaId ? await resolveMediaUrl(targetHotel.waAccessToken ?? '', parsed.mediaId) : undefined,
     })
   }
-
 
   async function processWebhookBody(body: any): Promise<string[]> {
     const failures: string[] = []
@@ -479,15 +518,13 @@ export async function whatsappRoutes(app: FastifyInstance) {
         })
       }
 
-      const apiVersion = process.env.WA_API_VERSION ?? 'v21.0'
-      const url =
-        `https://graph.facebook.com/${apiVersion}/${hotel.waBusinessId}` +
-        `/message_templates?limit=100`
+      const url = graphUrl(`${hotel.waBusinessId}/message_templates?limit=100`)
 
       let payload: any
       try {
         const res = await fetch(url, {
           headers: { Authorization: `Bearer ${hotel.waAccessToken}` },
+          signal: AbortSignal.timeout(15_000),
         })
         payload = await res.json()
         if (!res.ok) {

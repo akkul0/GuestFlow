@@ -1,2 +1,8 @@
 node_modules
 ses
+test
+docker
+.git
+.env*
+*.log
+*.md

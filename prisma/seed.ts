@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client'
+import 'dotenv/config'
+import { createPrismaClient } from '../src/config/prisma'
 import bcrypt from 'bcryptjs'
 import { provisionHotelDefaults } from '../src/modules/hotels/hotel-defaults'
 
@@ -15,7 +16,7 @@ import { provisionHotelDefaults } from '../src/modules/hotels/hotel-defaults'
 // Canlıda yanlışlıkla çalışmasın diye NODE_ENV=production iken reddeder.
 // ─────────────────────────────────────────────────────────────
 
-const prisma = new PrismaClient()
+const { base, client: prisma } = createPrismaClient()
 
 async function main() {
   if (process.env.NODE_ENV === 'production' && process.env.SEED_ALLOW_PRODUCTION !== '1') {
@@ -97,4 +98,4 @@ Misafirin diline göre yanıt ver (Türkçe, İngilizce, Almanca, Rusça vb.).`,
 
 main()
   .catch((e) => { console.error(e); process.exit(1) })
-  .finally(() => prisma.$disconnect())
+  .finally(() => base.$disconnect())

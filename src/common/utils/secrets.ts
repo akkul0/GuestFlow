@@ -19,7 +19,7 @@ import { createError } from './errors'
 // ANAHTAR: ENCRYPTION_KEY ortam değişkeni, en az 32 karakter rastgele değer.
 // SHA-256 ile 32 baytlık anahtara indirgenir — biçim (hex/base64) önemli değil.
 // ⚠️ Anahtar kaybolursa şifreli token'lar ÇÖZÜLEMEZ; oteller yeniden
-//    bağlanmak zorunda kalır. Anahtarı Railway dışında da güvenli sakla.
+//    bağlanmak zorunda kalır. Anahtarı sunucu dışında da güvenli sakla.
 // ─────────────────────────────────────────────────────────────
 
 const PREFIX = 'v1:'

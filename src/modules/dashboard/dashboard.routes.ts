@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify'
 import { authenticate } from '../../common/guards/auth.guard'
 import dayjs from 'dayjs'
+import { occupiedRooms } from '../reports/reports.routes'
 
 export async function dashboardRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -114,13 +115,11 @@ async function getRoomStats(app: FastifyInstance, hotelId: string) {
     app.prisma.room.count({ where: { hotelId, isActive: true } }),
     app.prisma.guest.findMany({
       where: { hotelId, isActive: true, checkInDate: { lte: now }, checkOutDate: { gte: now } },
-      select: { phone: true, room: { select: { number: true } } },
+      select: { id: true, phone: true, roomId: true },
     }),
   ])
 
-  const checkinRooms = checkinGuests.length
-  const phoneRooms = checkinGuests.filter((g) => g.phone?.length > 5).length
-  const noPhoneRooms = checkinRooms - phoneRooms
+  const { checkinRooms, phoneRooms, noPhoneRooms } = occupiedRooms(checkinGuests)
 
   // Rooms reached = had at least one inbound message today
   const reachedToday = await app.prisma.conversation.count({

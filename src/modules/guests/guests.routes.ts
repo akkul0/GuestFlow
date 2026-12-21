@@ -5,6 +5,8 @@ import { authenticate, requireGuestComms } from '../../common/guards/auth.guard'
 import { createError } from '../../common/utils/errors'
 import { z } from 'zod'
 import { maybeSendWelcome } from './welcome.service'
+import { linkConversations } from './guest-match'
+import { endOfStay } from '../../common/utils/time'
 
 const guestSchema = z.object({
   firstName: z.string().min(1),
@@ -26,6 +28,33 @@ const guestSchema = z.object({
   externalId: z.string().optional(),
 })
 
+/** Boş metinler "girilmedi" sayılır; tarihler geçerli olmalı. */
+const emptyToUndefined = (v: unknown) => {
+  if (!v || typeof v !== 'object') return v
+  return Object.fromEntries(Object.entries(v as object).map(([k, x]) => [k, x === '' || x === null ? undefined : x]))
+}
+const checkDates = (g: { birthDate?: string; checkInDate?: string; checkOutDate?: string }, ctx: z.RefinementCtx) => {
+  for (const k of ['birthDate', 'checkInDate', 'checkOutDate'] as const) {
+    if (g[k] && Number.isNaN(new Date(g[k]!).getTime())) ctx.addIssue({ code: 'custom', path: [k], message: 'Geçersiz tarih' })
+  }
+}
+const guestInput = {
+  parse: (body: unknown) => z.preprocess(emptyToUndefined, guestSchema.superRefine(checkDates)).parse(body),
+  partial: () => ({
+    parse: (body: unknown) =>
+      z.preprocess(
+        emptyToUndefined,
+        // Kısmi güncellemede varsayılanlar (dil: tr, VIP: hayır) eski değeri ezmesin
+        guestSchema.extend({ language: z.string().optional(), isVip: z.boolean().optional() }).partial().superRefine(checkDates),
+      ).parse(body),
+  }),
+}
+
+async function assertRoom(app: FastifyInstance, hotelId: string, roomId: string) {
+  const room = await app.prisma.room.findFirst({ where: { id: roomId, hotelId }, select: { id: true } })
+  if (!room) throw createError(404, 'Oda bulunamadı')
+}
+
 export async function guestsRoutes(app: FastifyInstance) {
   // Misafir iletişimi: yönetim rolleri + AGENT her zaman; departman şefi
   // (ORDER_TAKER) yalnızca departmanının guestAccess bayrağı açıksa.
@@ -35,8 +64,10 @@ export async function guestsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { search?: string; checkedIn?: string; page?: string; limit?: string } }>('/', {
     schema: { tags: ['Guests'], summary: 'List guests' },
     handler: async (request, reply) => {
-      const { search, checkedIn, page = '1', limit = '50' } = request.query
-      const skip = (parseInt(page) - 1) * parseInt(limit)
+      const { search, checkedIn } = request.query
+      const page = Math.max(1, parseInt(request.query.page ?? '1') || 1)
+      const limit = Math.min(500, Math.max(1, parseInt(request.query.limit ?? '50') || 50))
+      const skip = (page - 1) * limit
       const now = new Date()
 
       const where: Record<string, unknown> = { hotelId: request.user.hotelId, isActive: true }
@@ -48,6 +79,7 @@ export async function guestsRoutes(app: FastifyInstance) {
           { phone: { contains: search } },
           { email: { contains: search, mode: 'insensitive' } },
           { reservationNo: { contains: search } },
+          { room: { number: { contains: search } } },
         ]
       }
 
@@ -64,16 +96,16 @@ export async function guestsRoutes(app: FastifyInstance) {
             companions: true,
             conversations: { select: { id: true, status: true, unreadCount: true }, take: 1 },
           },
-          orderBy: [{ checkInDate: 'desc' }, { lastName: 'asc' }],
+          orderBy: [{ checkInDate: { sort: 'desc', nulls: 'last' } }, { lastName: 'asc' }],
           skip,
-          take: parseInt(limit),
+          take: limit,
         }),
         app.prisma.guest.count({ where }),
       ])
 
       return reply.send({
         items,
-        pagination: { page: parseInt(page), limit: parseInt(limit), total, totalPages: Math.ceil(total / parseInt(limit)) },
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
       })
     },
   })
@@ -104,15 +136,17 @@ export async function guestsRoutes(app: FastifyInstance) {
     schema: { tags: ['Guests'], summary: 'Create a guest' },
     handler: async (request, reply) => {
       const welcomeUser = request.user as { hotelId: string }
+      const input = guestInput.parse(request.body)
       // Tek biçim: +905551112233 (bkz. common/utils/phone.ts). Gelen WhatsApp
       // mesajı bu biçimle eşleşir; karşılama mesajı doğru numaraya gider.
-      const phone = normalizePhone(request.body.phone)
+      const phone = normalizePhone(input.phone)
       if (!phone) throw createError(400, 'Geçerli bir telefon numarası girin')
 
       // Oda NUMARASI verildiyse, o numaralı odayı bul (yoksa oluştur) ve roomId'ye çevir.
       // (Hem yeni kayıt hem reaktivasyon için ortak kullanılır.)
-      const { roomNumber } = request.body
-      let roomId = request.body.roomId
+      const { roomNumber } = input
+      if (input.roomId) await assertRoom(app, request.user.hotelId, input.roomId)
+      let roomId = input.roomId
       if (!roomId && roomNumber && roomNumber.trim()) {
         const roomNo = roomNumber.trim()
         let room = await app.prisma.room.findFirst({
@@ -137,7 +171,7 @@ export async function guestsRoutes(app: FastifyInstance) {
           throw createError(409, 'Bu telefon numarası zaten kayıtlı bir misafire ait')
         }
         // Sadece ARŞİVLENMİŞ (pasif) kayıt varsa geri aç + bilgileri (oda dahil) tazele.
-        const b0 = request.body
+        const b0 = input
         const updated = await app.prisma.guest.update({
           where: { id: existing.id },
           data: {
@@ -155,14 +189,14 @@ export async function guestsRoutes(app: FastifyInstance) {
             ...(b0.reservationNo ? { reservationNo: b0.reservationNo } : {}),
             ...(b0.birthDate ? { birthDate: new Date(b0.birthDate) } : {}),
             ...(b0.checkInDate ? { checkInDate: new Date(b0.checkInDate) } : {}),
-            ...(b0.checkOutDate ? { checkOutDate: new Date(b0.checkOutDate) } : {}),
+            ...(b0.checkOutDate ? { checkOutDate: endOfStay(new Date(b0.checkOutDate)) } : {}),
           },
           include: { room: true, companions: true },
         })
         return reply.status(200).send(updated)
       }
 
-      const b = request.body
+      const b = input
       const guest = await app.prisma.guest.create({
         data: {
           hotelId: request.user.hotelId,
@@ -181,10 +215,13 @@ export async function guestsRoutes(app: FastifyInstance) {
           ...(b.externalId ? { externalId: b.externalId } : {}),
           ...(b.birthDate ? { birthDate: new Date(b.birthDate) } : {}),
           ...(b.checkInDate ? { checkInDate: new Date(b.checkInDate) } : {}),
-          ...(b.checkOutDate ? { checkOutDate: new Date(b.checkOutDate) } : {}),
+          ...(b.checkOutDate ? { checkOutDate: endOfStay(new Date(b.checkOutDate)) } : {}),
         },
         include: { room: true, companions: true },
       })
+
+      // Misafir kayıttan önce yazdıysa sohbeti hemen kaydına bağlanır
+      await linkConversations(app, welcomeUser.hotelId, guest)
 
       // Otomatik karşılama (açıksa + şablon seçiliyse). Hata misafir kaydını bozmaz.
       await maybeSendWelcome(app, welcomeUser.hotelId, {
@@ -209,10 +246,15 @@ export async function guestsRoutes(app: FastifyInstance) {
       })
       if (!guest) throw createError(404, 'Guest not found')
 
+      // Yalnızca şemadaki alanlar yazılır. Eskiden gövde olduğu gibi veritabanına
+      // geçiyordu: istekte `hotelId` yollayan biri misafiri başka otele taşıyabilirdi.
+      const input = guestInput.partial().parse(request.body)
+
       // Oda NUMARASI verildiyse roomId'ye çevir (yoksa oluştur).
-      const { roomNumber: putRoomNo, birthDate: _pbd, checkInDate: _pci, checkOutDate: _pco, ...putRest } = request.body
+      const { roomNumber: putRoomNo, birthDate: _pbd, checkInDate: _pci, checkOutDate: _pco, ...putRest } = input
       if (putRest.phone) putRest.phone = normalizePhone(putRest.phone)
-      let putRoomId = request.body.roomId
+      if (input.roomId) await assertRoom(app, request.user.hotelId, input.roomId)
+      let putRoomId = input.roomId
       if (!putRoomId && putRoomNo && putRoomNo.trim()) {
         const roomNo = putRoomNo.trim()
         let room = await app.prisma.room.findFirst({
@@ -226,17 +268,28 @@ export async function guestsRoutes(app: FastifyInstance) {
         putRoomId = room.id
       }
 
+      // Formda boşaltılan alan silinir (gönderilmeyen alan olduğu gibi kalır)
+      const raw = (request.body ?? {}) as Record<string, unknown>
+      const cleared = Object.fromEntries(
+        ['email', 'nationality', 'birthDate', 'agencyName', 'bookingSource', 'notes', 'reservationNo', 'checkInDate', 'checkOutDate']
+          .filter((k) => raw[k] === '' || raw[k] === null)
+          .map((k) => [k, null]),
+      )
+      if (!putRoomId && (raw.roomNumber === '' || raw.roomNumber === null)) (cleared as Record<string, unknown>).roomId = null
+
       const updated = await app.prisma.guest.update({
         where: { id: request.params.id },
         data: {
           ...putRest,
           ...(putRoomId ? { roomId: putRoomId } : {}),
-          birthDate: request.body.birthDate ? new Date(request.body.birthDate) : undefined,
-          checkInDate: request.body.checkInDate ? new Date(request.body.checkInDate) : undefined,
-          checkOutDate: request.body.checkOutDate ? new Date(request.body.checkOutDate) : undefined,
+          birthDate: input.birthDate ? new Date(input.birthDate) : undefined,
+          checkInDate: input.checkInDate ? new Date(input.checkInDate) : undefined,
+          checkOutDate: input.checkOutDate ? endOfStay(new Date(input.checkOutDate)) : undefined,
+          ...cleared,
         },
         include: { room: true, companions: true },
       })
+      await linkConversations(app, request.user.hotelId, updated)
 
       return reply.send(updated)
     },
@@ -254,7 +307,8 @@ export async function guestsRoutes(app: FastifyInstance) {
           // Oda NUMARASI Guest tablosunda bir kolon değil: önceden olduğu gibi
           // doğrudan yazılınca Prisma her misafiri reddediyordu (içe aktarma hiç
           // çalışmıyordu). Tekli eklemedeki gibi odaya çevir (yoksa oluştur).
-          const { roomNumber, roomId: givenRoomId, ...guestData } = rawGuest
+          const { roomNumber, roomId: givenRoomId, ...guestData } = guestInput.parse(rawGuest)
+          if (givenRoomId) await assertRoom(app, request.user.hotelId, givenRoomId)
           let roomId = givenRoomId
           if (!roomId && roomNumber && roomNumber.trim()) {
             const roomNo = roomNumber.trim()
@@ -279,7 +333,7 @@ export async function guestsRoutes(app: FastifyInstance) {
                 isActive: true,
                 birthDate: guestData.birthDate ? new Date(guestData.birthDate) : undefined,
                 checkInDate: guestData.checkInDate ? new Date(guestData.checkInDate) : undefined,
-                checkOutDate: guestData.checkOutDate ? new Date(guestData.checkOutDate) : undefined,
+                checkOutDate: guestData.checkOutDate ? endOfStay(new Date(guestData.checkOutDate)) : undefined,
               },
             })
             results.updated++
@@ -294,10 +348,11 @@ export async function guestsRoutes(app: FastifyInstance) {
                 hotelId: request.user.hotelId,
                 birthDate: guestData.birthDate ? new Date(guestData.birthDate) : undefined,
                 checkInDate: guestData.checkInDate ? new Date(guestData.checkInDate) : undefined,
-                checkOutDate: guestData.checkOutDate ? new Date(guestData.checkOutDate) : undefined,
+                checkOutDate: guestData.checkOutDate ? endOfStay(new Date(guestData.checkOutDate)) : undefined,
               } as Prisma.GuestUncheckedCreateInput,
             })
             results.created++
+            await linkConversations(app, bulkUser.hotelId, created)
             // Yeni misafire otomatik karşılama (otel ayarında açıksa). Panel,
             // içe aktarırken bunu kapatabilir (sendWelcome: false) — örneğin
             // geçmiş misafirleri yüklerken. Hata tek misafiri atlar, döngüyü kırmaz.

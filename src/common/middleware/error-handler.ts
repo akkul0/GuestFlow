@@ -13,7 +13,7 @@ export function errorHandler(
       statusCode: 422,
       error: 'Validation Error',
       message: 'Invalid request data',
-      details: error.errors.map((e) => ({
+      details: error.issues.map((e) => ({
         field: e.path.join('.'),
         message: e.message,
       })),
@@ -60,7 +60,7 @@ export function errorHandler(
   raiseAlertInBackground(request.server, {
     key: `http-500:${route}`,
     title: 'Beklenmeyen sunucu hatası',
-    detail: `${route} ucu 500 hatası verdi. Ayrıntı Railway loglarında "Unhandled server error" satırında.`,
+    detail: `${route} ucu 500 hatası verdi. Ayrıntı sunucu loglarında "Unhandled server error" satırında.`,
     hotelId: (request as unknown as { user?: { hotelId?: string } }).user?.hotelId,
     context: { uc: route, hata: String(error.message ?? '').slice(0, 200) },
   })

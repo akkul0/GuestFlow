@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify'
 import { ChatService } from './chat.service'
+import { listConversationsSchema, sendMessageSchema, updateConversationSchema } from './chat.schema'
 import { authenticate, requireGuestComms } from '../../common/guards/auth.guard'
 
 export async function chatRoutes(app: FastifyInstance) {
@@ -14,7 +15,7 @@ export async function chatRoutes(app: FastifyInstance) {
   app.get('/conversations', {
     schema: { tags: ['Chat'], summary: 'List conversations for current hotel' },
     handler: async (request, reply) => {
-      const result = await chatService.listConversations(request.user.hotelId, request.query as any)
+      const result = await chatService.listConversations(request.user.hotelId, listConversationsSchema.parse(request.query))
       return reply.send(result)
     },
   })
@@ -45,7 +46,7 @@ export async function chatRoutes(app: FastifyInstance) {
     {
       schema: { tags: ['Chat'], summary: 'Paginate messages in a conversation' },
       handler: async (request, reply) => {
-        const limit = parseInt(request.query.limit ?? '50')
+        const limit = Math.min(200, Math.max(1, parseInt(request.query.limit ?? '50') || 50))
         const result = await chatService.getMessages(
           request.user.hotelId,
           request.params.id,
@@ -80,7 +81,7 @@ export async function chatRoutes(app: FastifyInstance) {
         const result = await chatService.sendMessage(
           request.user.hotelId,
           request.params.id,
-          request.body,
+          sendMessageSchema.parse(request.body),
           request.user.sub,
         )
         return reply.status(201).send(result)
@@ -99,7 +100,7 @@ export async function chatRoutes(app: FastifyInstance) {
           type: 'object',
           properties: {
             status: { type: 'string' },
-            assignedTo: { type: 'string' },
+            assignedTo: { type: ['string', 'null'] },
             isAiEnabled: { type: 'boolean' },
           },
         },
@@ -108,7 +109,7 @@ export async function chatRoutes(app: FastifyInstance) {
         const result = await chatService.updateConversation(
           request.user.hotelId,
           request.params.id,
-          request.body,
+          updateConversationSchema.parse(request.body),
         )
         return reply.send(result)
       },

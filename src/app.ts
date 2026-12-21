@@ -27,9 +27,18 @@ import { publicRoutes } from './modules/public/public.routes'
 import { onboardingRoutes } from './modules/onboarding/onboarding.routes'
 import { knowledgeRoutes } from './modules/knowledge/knowledge.routes'
 import { demoRoutes } from './modules/demo/demo.routes'
+import { pmsRoutes } from './modules/pms/pms.routes'
+import { realtimeRoutes } from './modules/realtime/events'
+import { InboundPipeline } from './modules/chat/inbound'
+import { AiService } from './modules/ai/ai.service'
 import { passwordChangeGate } from './common/guards/auth.guard'
+import { version } from '../package.json'
 
 declare module 'fastify' {
+  interface FastifyInstance {
+    /** Gelen misafir mesajlarının işlendiği hat */
+    inbound: InboundPipeline
+  }
   interface FastifyRequest {
     /** İsteğin ayrıştırılmamış gövdesi — webhook imza doğrulaması için. */
     rawBody?: string
@@ -48,7 +57,12 @@ export async function buildApp() {
           ? { target: 'pino-pretty', options: { colorize: true } }
           : undefined,
     },
-    trustProxy: true,
+    // X-Forwarded-For yalnızca kendi ağımızdaki vekilden (Caddy, panel) kabul
+    // edilir. `true` iken herkes başlığa istediği IP'yi yazıp giriş denemesi
+    // sınırını aşabiliyordu.
+    trustProxy: process.env.TRUST_PROXY?.split(',') ?? ['loopback', 'linklocal', 'uniquelocal'],
+    // Kapanışta açık canlı güncelleme bağlantıları beklenmesin
+    forceCloseConnections: true,
   })
 
   // ── Plugins ──────────────────────────────────
@@ -119,14 +133,17 @@ export async function buildApp() {
   await app.register(prismaPlugin)
   await app.register(redisPlugin)
 
+  app.decorate('inbound', new InboundPipeline(app, new AiService(app)))
+  app.addHook('onClose', () => app.inbound.drain())
+
   // ── Swagger ──────────────────────────────────
   if (process.env.NODE_ENV !== 'production') {
     await app.register(swagger, {
       openapi: {
         info: {
-          title: 'GuestFlow API',
+          title: 'StayLine API',
           description: 'Hotel WhatsApp Management Platform',
-          version: '1.0.0',
+          version,
         },
         components: {
           securitySchemes: {
@@ -168,15 +185,22 @@ export async function buildApp() {
   await app.register(knowledgeRoutes, { prefix: `${prefix}/knowledge` })
   // Demo randevuları (stayline.net) + platform yönetimi
   await app.register(demoRoutes, { prefix: `${prefix}/demo` })
+  // Otel programı (PMS) bağlantısı
+  await app.register(pmsRoutes, { prefix: `${prefix}/pms` })
+  // Panelin canlı güncelleme akışı
+  await app.register(realtimeRoutes, { prefix: `${prefix}/events` })
   // Sesli asistan (telefon) — JWT yok, x-voice-secret ile korunur
   await app.register(voiceRoutes, { prefix: `${prefix}/voice` })
 
   // ── Health Check ─────────────────────────────
-  app.get('/health', async () => ({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    version: '1.0.0',
-  }))
+  // Veritabanı yoksa 503: eskiden sunucu hiçbir isteğe cevap veremezken bile
+  // "ok" diyordu. Redis olmadan çalışılabilir, o yüzden yalnızca bildirilir.
+  app.get('/health', { config: { rateLimit: false } }, async (_request, reply) => {
+    const within = (p: Promise<unknown>) =>
+      Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000).unref())]).catch(() => false)
+    const [database, redis] = await Promise.all([within(app.prisma.$queryRaw`SELECT 1`), within(app.redis.ping())])
+    return reply.status(database ? 200 : 503).send({ status: database ? 'ok' : 'down', database, redis, version, timestamp: new Date().toISOString() })
+  })
 
   return app
 }

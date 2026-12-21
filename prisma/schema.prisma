@@ -7,7 +7,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 // ─────────────────────────────────────────
@@ -15,31 +14,31 @@ datasource db {
 // ─────────────────────────────────────────
 
 model Hotel {
-  id          String   @id @default(uuid())
-  name        String
-  slug        String   @unique
-  phone       String?
-  email       String?
-  address     String?
-  timezone    String   @default("Europe/Istanbul")
-  locale      String   @default("tr")
-  logoUrl     String?
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  phone     String?
+  email     String?
+  address   String?
+  timezone  String   @default("Europe/Istanbul")
+  locale    String   @default("tr")
+  logoUrl   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // WhatsApp Business API config
   // @unique: ayni numara ID'si iki otele yazilamaz. Webhook gelen mesaji bu
   // alanla esler; benzersiz olmazsa A otelinin mesaji B oteline dusebilir.
-  waPhoneNumberId   String?  @unique
-  waBusinessId      String?
+  waPhoneNumberId     String?   @unique
+  waBusinessId        String?
   // Otelin konumu — hava durumu, yakin mekan aramasi ve yol tarifi icin.
   // Onceden ai.service'e gomuluydu (The X Belek); otel basina tasindi.
-  latitude          Float?
-  longitude         Float?
+  latitude            Float?
+  longitude           Float?
   // Sesli asistan (ElevenLabs) — her otelin kendi ajani vardir.
   // Onceden tek global ELEVENLABS_AGENT_ID vardi; butun cagrilar ilk otele yaziliyordu.
-  elevenLabsAgentId   String?  @unique
+  elevenLabsAgentId   String?   @unique
   // Vardiyada kimse yoksa talep bildiriminin gidecegi yedek numara.
   // Onceden tek global ORDER_TAKER_PHONE vardi; hangi otel olursa olsun oraya gidiyordu.
   fallbackOrderPhone  String?
@@ -52,83 +51,91 @@ model Hotel {
   // Gece 23:30 PDF raporu bu adrese e-postalanır
   reportEmail         String?
   // Otomatik karşılama: yeni misafir eklenince onaylı şablon gönderilir
-  autoWelcomeEnabled  Boolean @default(false)
+  autoWelcomeEnabled  Boolean   @default(false)
   // Talep kac dakika icinde ilk dokunusu almazsa yoneticiye eskale edilir
-  slaMinutes          Int     @default(15)
+  slaMinutes          Int       @default(15)
   welcomeTemplateName String?
-  welcomeTemplateLang String? @default("tr")
-  waAccessToken     String?
-  waWebhookSecret   String?
+  welcomeTemplateLang String?   @default("tr")
+  waAccessToken       String?
+  waWebhookSecret     String?
   // ── WhatsApp bağlantı durumu (Embedded Signup) ──
   // DISCONNECTED: bağlı değil ya da bağlantı kesildi → mesaj işlenmez
   // CONNECTED: token alındı, webhook aboneliği ve numara kaydı tamam
   // ERROR: son bağlantı denemesi ya da Meta'dan gelen bir bildirim sorun bildirdi
-  waStatus          WaStatus  @default(DISCONNECTED)
-  waStatusMessage   String?   // son hata / uyarı, panelde gösterilir
-  waConnectedAt     DateTime?
-  waDisplayPhone    String?   // "+90 546 647 89 24" gibi, panelde gösterilir
-  waVerifiedName    String?   // Meta'nın onayladığı görünen ad
-  waNameStatus      String?   // görünen ad incelemesi: APPROVED / PENDING_REVIEW / DECLINED…
-  waQualityRating   String?   // GREEN / YELLOW / RED
+  waStatus            WaStatus  @default(DISCONNECTED)
+  waStatusMessage     String? // son hata / uyarı, panelde gösterilir
+  waConnectedAt       DateTime?
+  waDisplayPhone      String? // "+90 546 647 89 24" gibi, panelde gösterilir
+  waVerifiedName      String? // Meta'nın onayladığı görünen ad
+  waNameStatus        String? // görünen ad incelemesi: APPROVED / PENDING_REVIEW / DECLINED…
+  waQualityRating     String? // GREEN / YELLOW / RED
   // Numara kaydında kullanılan iki adımlı doğrulama PIN'i (şifreli saklanır).
   // Yeniden bağlanırken aynı PIN gerekir; kaybolursa numara yeniden kaydedilemez.
-  waRegistrationPin String?
+  waRegistrationPin   String?
 
   // Claude AI config (per hotel override)
-  aiEnabled         Boolean @default(true)
+  aiEnabled      Boolean @default(true)
   // Boşsa Railway'deki ANTHROPIC_MODEL (yoksa koddaki varsayılan) kullanılır.
   // Eskiden varsayılan "gpt-4o" idi: yeni açılan her otelin AI'ı Anthropic'ten
   // 404 alıp sessizce cevap vermiyordu.
-  aiModel           String?
-  aiSystemPrompt    String? @db.Text
-  autoTranslate     Boolean @default(true)
+  aiModel        String?
+  aiSystemPrompt String? @db.Text
+  autoTranslate  Boolean @default(true)
 
-  users         User[]
-  guests        Guest[]
-  conversations Conversation[]
+  users            User[]
+  guests           Guest[]
+  conversations    Conversation[]
   messageTemplates MessageTemplate[]
-  rooms         Room[]
-  reports       DailyReport[]
-  reviewSnapshots ReviewSnapshot[]
-  departments   Department[]
-  orders        Order[]
+  rooms            Room[]
+  reports          DailyReport[]
+  reviewSnapshots  ReviewSnapshot[]
+  departments      Department[]
+  orders           Order[]
 
-  facts     HotelFact[]
-  asset     HotelAsset?
+  facts HotelFact[]
+  asset HotelAsset?
+  pms   PmsConnection?
+
+  // Personel bildirimi 24 saat penceresi dışında kalırsa gönderilecek onaylı
+  // şablon ({{1}} oda, {{2}} talep). Boşsa bildirim yalnızca panele düşer.
+  staffTemplateName String?
+  staffTemplateLang String? @default("tr")
+
   @@map("hotels")
 }
 
 model User {
-  id           String    @id @default(uuid())
-  hotelId      String
-  hotel        Hotel     @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  email        String
-  username     String
-  passwordHash String
-  firstName    String
-  lastName     String
-  role         UserRole  @default(AGENT)
-  language     String    @default("tr")
-  isActive     Boolean   @default(true)
-  lastLoginAt  DateTime?
+  id                 String    @id @default(uuid())
+  hotelId            String
+  hotel              Hotel     @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  email              String
+  username           String
+  passwordHash       String
+  firstName          String
+  lastName           String
+  role               UserRole  @default(AGENT)
+  language           String    @default("tr")
+  isActive           Boolean   @default(true)
+  lastLoginAt        DateTime?
   // Yonetici hesabi actiginda ya da sifre sifirladiginda true olur: kullanici
   // ilk giriste kendi sifresini belirlemeden baska hicbir sey yapamaz.
-  mustChangePassword Boolean @default(false)
+  mustChangePassword Boolean   @default(false)
   // Kaba kuvvet korumasi: art arda hatali denemelerde hesap kisa sure kilitlenir.
-  failedLoginCount   Int     @default(0)
+  failedLoginCount   Int       @default(0)
   lockedUntil        DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   // Vardiya sistemi
-  whatsappPhone String?         // calisanin sahsi WhatsApp numarasi (bildirim icin)
-  departmentId  String?         // hangi departmanda calisiyor
-  department    Department?     @relation(fields: [departmentId], references: [id])
+  whatsappPhone String? // calisanin sahsi WhatsApp numarasi (bildirim icin)
+  departmentId  String? // hangi departmanda calisiyor
+  department    Department? @relation(fields: [departmentId], references: [id])
 
-  refreshTokens     RefreshToken[]
-  messages          Message[]          @relation("SentByUser")
-  assignedConvs     Conversation[]     @relation("AssignedAgent")
-  shiftAssignments  ShiftAssignment[]
+  refreshTokens    RefreshToken[]
+  messages         Message[]         @relation("SentByUser")
+  assignedConvs    Conversation[]    @relation("AssignedAgent")
+  handledOrders    Order[]           @relation("HandledOrders")
+  shiftAssignments ShiftAssignment[]
 
   @@unique([hotelId, email])
   @@unique([hotelId, username])
@@ -147,18 +154,18 @@ enum UserRole {
   SUPER_ADMIN
   HOTEL_ADMIN
   MANAGER
-  ORDER_TAKER   // departman sefi — yalnizca kendi departmaninin taleplerini yonetir
+  ORDER_TAKER // departman sefi — yalnizca kendi departmaninin taleplerini yonetir
   AGENT
 }
 
 model RefreshToken {
-  id        String   @id @default(uuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  token     String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  revokedAt DateTime?
+  id            String    @id @default(uuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token         String    @unique
+  expiresAt     DateTime
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
   // Platform yoneticisi baska bir otelin paneline gectiginde secili otel.
   // Oturum yenilendiginde ayni otelde kalinsin diye burada tutulur.
   activeHotelId String?
@@ -171,15 +178,15 @@ model RefreshToken {
 // ─────────────────────────────────────────
 
 model Room {
-  id        String  @id @default(uuid())
-  hotelId   String
-  hotel     Hotel   @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  number    String
-  floor     Int?
-  type      String?
-  isActive  Boolean @default(true)
+  id       String  @id @default(uuid())
+  hotelId  String
+  hotel    Hotel   @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  number   String
+  floor    Int?
+  type     String?
+  isActive Boolean @default(true)
 
-  guests    Guest[]
+  guests Guest[]
 
   @@unique([hotelId, number])
   @@map("rooms")
@@ -193,16 +200,18 @@ model Guest {
   id            String    @id @default(uuid())
   hotelId       String
   hotel         Hotel     @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  externalId    String?   // PMS/POS system ID
+  externalId    String? // PMS rezervasyon kimliği
+  pmsSource     String? // Kaydı getiren PMS (ELEKTRAWEB, OPERA…); elle eklenende boş
+  pmsStatus     String? // PMS'teki son durum: RESERVED | IN_HOUSE | CHECKED_OUT | CANCELLED
   firstName     String
   lastName      String
-  phone         String    // E.164 format: +905xxxxxxxxx
+  phone         String? // E.164: +905xxxxxxxxx. PMS'ten gelen misafirde olmayabilir.
   email         String?
-  nationality   String?   // ISO 3166-1 alpha-2
+  nationality   String? // ISO 3166-1 alpha-2
   birthDate     DateTime?
   language      String    @default("tr")
   agencyName    String?
-  bookingSource String?   // BOOKING_COM, HOTELBEDS, DIRECT, etc.
+  bookingSource String? // BOOKING_COM, HOTELBEDS, DIRECT, etc.
   isVip         Boolean   @default(false)
   notes         String?   @db.Text
 
@@ -224,20 +233,22 @@ model Guest {
   orders        Order[]
 
   @@unique([hotelId, phone])
+  @@index([hotelId, externalId])
+  @@index([hotelId, roomId])
   @@map("guests")
 }
 
 model GuestCompanion {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   guestId   String
-  guest     Guest    @relation(fields: [guestId], references: [id], onDelete: Cascade)
+  guest     Guest     @relation(fields: [guestId], references: [id], onDelete: Cascade)
   firstName String
   lastName  String?
   // Aynı odada kalan kişinin kendi WhatsApp numarası (E.164). Bu numaradan
   // yazınca sohbet ana misafire (ve odasına) bağlanır.
   phone     String?
   birthDate DateTime?
-  createdAt DateTime @default(now())
+  createdAt DateTime  @default(now())
 
   @@index([phone])
   @@map("guest_companions")
@@ -248,28 +259,34 @@ model GuestCompanion {
 // ─────────────────────────────────────────
 
 model Conversation {
-  id          String             @id @default(uuid())
-  hotelId     String
-  hotel       Hotel              @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  guestId     String?
-  guest       Guest?             @relation(fields: [guestId], references: [id])
-  waContactId String             // WhatsApp contact phone
-  displayName String?
-  language    String             @default("tr")
-  status      ConversationStatus @default(OPEN)
-  assignedTo  String?
-  agent       User?              @relation("AssignedAgent", fields: [assignedTo], references: [id])
-  isAiEnabled Boolean            @default(true)
-  lastMessageAt DateTime?
-  unreadCount Int                @default(0)
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
-  deletedAt   DateTime?
+  id              String             @id @default(uuid())
+  hotelId         String
+  hotel           Hotel              @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  guestId         String?
+  guest           Guest?             @relation(fields: [guestId], references: [id])
+  waContactId     String // WhatsApp contact phone
+  displayName     String?
+  language        String             @default("tr")
+  status          ConversationStatus @default(OPEN)
+  assignedTo      String?
+  agent           User?              @relation("AssignedAgent", fields: [assignedTo], references: [id])
+  isAiEnabled     Boolean            @default(true)
+  lastMessageAt   DateTime?
+  unreadCount     Int                @default(0)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  deletedAt       DateTime?
+  // Oda numarası beklenen talepler: misafir "havlu istiyorum" yazdı ama oda
+  // bilinmiyor. Oda gelince hepsi açılır; 10 dakika gelmezse odasız açılır.
+  pendingRequests Json?
+  pendingSince    DateTime?
 
-  messages    Message[]
-  tags        ConversationTag[]
+  messages Message[]
+  tags     ConversationTag[]
+  orders   Order[]
 
   @@unique([hotelId, waContactId])
+  @@index([hotelId, lastMessageAt])
   @@map("conversations")
 }
 
@@ -281,37 +298,40 @@ enum ConversationStatus {
 }
 
 model Message {
-  id             String        @id @default(uuid())
+  id             String             @id @default(uuid())
   conversationId String
-  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversation   Conversation       @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   hotelId        String
-  waMessageId    String?       @unique // WhatsApp message ID
+  waMessageId    String?            @unique // WhatsApp message ID
   direction      MessageDirection
   contentType    MessageContentType @default(TEXT)
-  body           String?       @db.Text
-  bodyOriginal   String?       @db.Text  // before translation
-  translatedFrom String?       // source language
+  body           String?            @db.Text
+  bodyOriginal   String?            @db.Text // before translation
+  translatedFrom String? // source language
   mediaUrl       String?
   mediaCaption   String?
-  mediaData      String?   @db.Text   // base64 medya (kalıcı; Meta URL'i 5dk'da ölür)
-  mediaMimeType  String?              // örn. image/jpeg, audio/ogg, video/mp4
+  mediaData      String?            @db.Text // base64 medya (kalıcı; Meta URL'i 5dk'da ölür)
+  mediaMimeType  String? // örn. image/jpeg, audio/ogg, video/mp4
   templateName   String?
   templateData   Json?
-  status         MessageStatus @default(SENT)
-  isAiGenerated  Boolean       @default(false)
-  isAutoSent     Boolean       @default(false)
+  status         MessageStatus      @default(SENT)
+  isAiGenerated  Boolean            @default(false)
+  isAutoSent     Boolean            @default(false)
   sentById       String?
-  sentBy         User?         @relation("SentByUser", fields: [sentById], references: [id])
+  sentBy         User?              @relation("SentByUser", fields: [sentById], references: [id])
   errorCode      String?
   errorMessage   String?
   sentAt         DateTime?
   deliveredAt    DateTime?
   readAt         DateTime?
-  createdAt      DateTime      @default(now())
-  deletedAt      DateTime?     // migration ile eklendi; şu an kullanılmıyor (zararsız)
+  createdAt      DateTime           @default(now())
+  deletedAt      DateTime? // migration ile eklendi; şu an kullanılmıyor (zararsız)
   // Bu mesaj bir talebe donusturuldu mu? Donustuyse tekrar birlestirmeye
   // girmez; boylece ayni talepten mukerrer siparis acilmaz.
   consumedAt     DateTime?
+  // Yapay zekâ bu mesajı ele aldı mı? Boş kalan gelen mesajlar (ör. sunucu
+  // cevap üretirken yeniden başladıysa) birkaç dakika sonra tekrar işlenir.
+  aiHandledAt    DateTime?
 
   // Sohbet ekranı (bir sohbetin mesajları, zamana göre) ve otel bazlı
   // raporlar/temizlik için. Otel ve mesaj sayısı arttıkça tam tablo
@@ -362,23 +382,23 @@ model ConversationTag {
 // ─────────────────────────────────────────
 
 model MessageTemplate {
-  id          String           @id @default(uuid())
-  hotelId     String
-  hotel       Hotel            @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  name        String           // internal name
-  waTemplateName String?       // approved WhatsApp template name
-  category    TemplateCategory
-  language    String           @default("tr")
-  body        String           @db.Text
-  headerText  String?
-  footerText  String?
-  buttons     Json?            // quick reply buttons config
-  variables   String[]         // list of variable names like ["guest_name", "room_no"]
-  isApproved  Boolean          @default(false)
-  isActive    Boolean          @default(true)
-  usageCount  Int              @default(0)
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  id             String           @id @default(uuid())
+  hotelId        String
+  hotel          Hotel            @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  name           String // internal name
+  waTemplateName String? // approved WhatsApp template name
+  category       TemplateCategory
+  language       String           @default("tr")
+  body           String           @db.Text
+  headerText     String?
+  footerText     String?
+  buttons        Json? // quick reply buttons config
+  variables      String[] // list of variable names like ["guest_name", "room_no"]
+  isApproved     Boolean          @default(false)
+  isActive       Boolean          @default(true)
+  usageCount     Int              @default(0)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
 
   @@unique([hotelId, name])
   @@map("message_templates")
@@ -416,8 +436,8 @@ model DailyReport {
   messagesReceived    Int      @default(0)
   aiMessagesGenerated Int      @default(0)
   avgResponseTimeMs   Int?
-  templateBreakdown   Json?    // { WELCOME: 52, HOUSEKEEPING: 41, ... }
-  failureReasons      Json?    // { "undeliverable": 21, ... }
+  templateBreakdown   Json? // { WELCOME: 52, HOUSEKEEPING: 41, ... }
+  failureReasons      Json? // { "undeliverable": 21, ... }
   createdAt           DateTime @default(now())
 
   @@unique([hotelId, date])
@@ -430,18 +450,18 @@ model DailyReport {
 // bu hafta vs geçen hafta şikayet/övgü/departman kıyası.
 // ─────────────────────────────────────────
 model ReviewSnapshot {
-  id             String   @id @default(uuid())
-  hotelId        String
-  hotel          Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  date           DateTime @db.Date
-  placeRating    Float    @default(0)   // Google genel puanı (o anki)
-  totalReviews   Int      @default(0)   // Google toplam yorum sayısı
-  last24hTotal   Int      @default(0)   // son 24 saatteki yeni yorum
-  praise         Int      @default(0)
-  complaints     Int      @default(0)
-  lowStar        Int      @default(0)   // 3 yıldız ve altı
-  byDepartment   Json?                  // { "POOL": 3, "FB": 2, ... }
-  createdAt      DateTime @default(now())
+  id           String   @id @default(uuid())
+  hotelId      String
+  hotel        Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  date         DateTime @db.Date
+  placeRating  Float    @default(0) // Google genel puanı (o anki)
+  totalReviews Int      @default(0) // Google toplam yorum sayısı
+  last24hTotal Int      @default(0) // son 24 saatteki yeni yorum
+  praise       Int      @default(0)
+  complaints   Int      @default(0)
+  lowStar      Int      @default(0) // 3 yıldız ve altı
+  byDepartment Json? // { "POOL": 3, "FB": 2, ... }
+  createdAt    DateTime @default(now())
 
   @@unique([hotelId, date])
   @@map("review_snapshots")
@@ -452,45 +472,44 @@ model ReviewSnapshot {
 // ─────────────────────────────────────────
 
 model AuditLog {
-  id         String   @id @default(uuid())
-  hotelId    String?
-  userId     String?
-  action     String
-  entity     String
-  entityId   String?
-  oldValue   Json?
-  newValue   Json?
-  ipAddress  String?
-  userAgent  String?
-  createdAt  DateTime @default(now())
+  id        String   @id @default(uuid())
+  hotelId   String?
+  userId    String?
+  action    String
+  entity    String
+  entityId  String?
+  oldValue  Json?
+  newValue  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
 
   @@map("audit_logs")
 }
-
 
 // ─────────────────────────────────────────
 // DEPARTMENTS (Order Taker)
 // ─────────────────────────────────────────
 
 model Department {
-  id        String   @id @default(uuid())
-  hotelId   String
-  hotel     Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  key       String   // FRONT_DESK, HOUSEKEEPING, TECHNICAL, FB, SECURITY veya manuel (orn: SPA)
-  name      String   // Gorunen ad (orn: "Ön Büro")
-  keywords  String?  @db.Text // AI eslestirme icin virgulle ayrilmis anahtar kelimeler
-  isActive  Boolean  @default(true)
-  isCustom  Boolean  @default(false) // manuel eklenen mi (hazir sablon degil)
+  id          String   @id @default(uuid())
+  hotelId     String
+  hotel       Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  key         String // FRONT_DESK, HOUSEKEEPING, TECHNICAL, FB, SECURITY veya manuel (orn: SPA)
+  name        String // Gorunen ad (orn: "Ön Büro")
+  keywords    String?  @db.Text // AI eslestirme icin virgulle ayrilmis anahtar kelimeler
+  isActive    Boolean  @default(true)
+  isCustom    Boolean  @default(false) // manuel eklenen mi (hazir sablon degil)
   // Bu departmanin personeli misafirle dogrudan iletisim kurar mi?
   // true ise departmanin ORDER_TAKER'lari sohbetleri, misafirleri ve yorumlari gorur.
   // (Ornek: On Buro, Guest Relations -> true; Teknik Servis, Kat Hizmetleri -> false)
-  guestAccess Boolean @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  guestAccess Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  orders    Order[]
-  shifts    Shift[]
-  users     User[]
+  orders Order[]
+  shifts Shift[]
+  users  User[]
 
   @@unique([hotelId, key])
   @@map("departments")
@@ -501,34 +520,39 @@ model Department {
 // ─────────────────────────────────────────
 
 model Order {
-  id            String        @id @default(uuid())
-  hotelId       String
-  hotel         Hotel         @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  departmentId  String?
-  department    Department?   @relation(fields: [departmentId], references: [id])
-  departmentKey String        // departman silinse bile kalsin diye kopya
-  guestId       String?
-  guest         Guest?        @relation(fields: [guestId], references: [id])
-  category      String        @default("OTHER")
-  urgency       OrderUrgency  @default(MEDIUM)
-  requestText   String        @db.Text
-  roomNumber    String?
-  status        OrderStatus   @default(OPEN)
-  source        OrderSource   @default(WHATSAPP) // otomatik mi elle mi
-  note          String?       @db.Text
+  id             String        @id @default(uuid())
+  hotelId        String
+  hotel          Hotel         @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  departmentId   String?
+  department     Department?   @relation(fields: [departmentId], references: [id])
+  departmentKey  String // departman silinse bile kalsin diye kopya
+  guestId        String?
+  guest          Guest?        @relation(fields: [guestId], references: [id])
+  category       String        @default("OTHER")
+  urgency        OrderUrgency  @default(MEDIUM)
+  requestText    String        @db.Text
+  roomNumber     String?
+  status         OrderStatus   @default(OPEN)
+  source         OrderSource   @default(WHATSAPP) // otomatik mi elle mi
+  conversationId String? // talebin geldiği sohbet
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  handledById    String? // talebi üstlenen personel
+  handledBy      User?         @relation("HandledOrders", fields: [handledById], references: [id], onDelete: SetNull)
+  note           String?       @db.Text
   // İki boyut: iş talebi mi (Order Taker'a düşer) + şikayet mi (MGB'de görünür)
-  isRequest     Boolean       @default(true)  // fiziksel/iş talebi mi (havlu, tamir)
-  isComplaint   Boolean       @default(false) // memnuniyetsizlik/şikayet mi (MGB)
-  createdAt     DateTime      @default(now())
-  deletedAt     DateTime?
-  updatedAt     DateTime      @updatedAt
+  isRequest      Boolean       @default(true) // fiziksel/iş talebi mi (havlu, tamir)
+  isComplaint    Boolean       @default(false) // memnuniyetsizlik/şikayet mi (MGB)
+  createdAt      DateTime      @default(now())
+  deletedAt      DateTime?
+  updatedAt      DateTime      @updatedAt
   // SLA takibi: ilk dokunus, kapanis ve eskalasyon zamanlari
-  acknowledgedAt DateTime?    // talep ilk kez OPEN disina cikti
-  resolvedAt     DateTime?    // talep tamamlandi
-  escalatedAt    DateTime?    // sure asimi nedeniyle yoneticiye bildirildi
+  acknowledgedAt DateTime? // talep ilk kez OPEN disina cikti
+  resolvedAt     DateTime? // talep tamamlandi
+  escalatedAt    DateTime? // sure asimi nedeniyle yoneticiye bildirildi
 
   @@index([hotelId, status])
   @@index([hotelId, isComplaint])
+  @@index([hotelId, createdAt])
   @@map("orders")
 }
 
@@ -549,43 +573,42 @@ enum OrderUrgency {
 enum OrderSource {
   WHATSAPP
   MANUAL
-  PHONE     // sesli asistan (telefon) uzerinden gelen talep
+  PHONE // sesli asistan (telefon) uzerinden gelen talep
 }
-
 
 // ─────────────────────────────────────────
 // SHIFTS (Vardiya sistemi)
 // ─────────────────────────────────────────
 
 model Shift {
-  id           String   @id @default(uuid())
+  id           String     @id @default(uuid())
   hotelId      String
   departmentId String
   department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
-  name         String   // orn: "Sabah", "Aksam", "Gece"
-  startMinutes Int      // gece yarisindan dakika (0..1439). orn: 08:00 = 480
-  endMinutes   Int      // bitis. endMinutes <= startMinutes ise gece asiri (overnight)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  name         String // orn: "Sabah", "Aksam", "Gece"
+  startMinutes Int // gece yarisindan dakika (0..1439). orn: 08:00 = 480
+  endMinutes   Int // bitis. endMinutes <= startMinutes ise gece asiri (overnight)
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
 
-  assignments  ShiftAssignment[]
+  assignments ShiftAssignment[]
 
   @@index([hotelId, departmentId])
   @@map("shifts")
 }
 
 model ShiftAssignment {
-  id           String   @id @default(uuid())
+  id           String                @id @default(uuid())
   hotelId      String
   shiftId      String
-  shift        Shift    @relation(fields: [shiftId], references: [id], onDelete: Cascade)
-  departmentId String   // hangi departman (sorgu kolayligi icin kopya)
+  shift        Shift                 @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  departmentId String // hangi departman (sorgu kolayligi icin kopya)
   userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  date         DateTime @db.Date // vardiyanin basladigi yerel takvim gunu
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date         DateTime              @db.Date // vardiyanin basladigi yerel takvim gunu
   status       ShiftAssignmentStatus @default(SCHEDULED)
-  createdAt    DateTime @default(now())
+  createdAt    DateTime              @default(now())
 
   @@unique([shiftId, userId, date])
   @@index([hotelId, date])
@@ -614,7 +637,7 @@ enum WebhookEventStatus {
 
 model WebhookEvent {
   id          String             @id @default(uuid())
-  source      String             // "meta"
+  source      String // "meta"
   payloadHash String             @unique // ham gövdenin sha256'sı
   payload     Json
   status      WebhookEventStatus @default(RECEIVED)
@@ -693,4 +716,31 @@ model DemoBooking {
 
   @@index([slotStart])
   @@map("demo_bookings")
+}
+
+// ─────────────────────────────────────────────────────────────
+// PMS BAĞLANTISI (otel başına bir tane)
+// Konaklayanlar buradan gelir: oda, giriş/çıkış, dil, telefon.
+//   ELEKTRAWEB | OPERA | CUSTOM → belirli aralıklarla biz çekeriz
+//   PUSH                        → PMS (ya da aracı yazılım) bize gönderir
+// ─────────────────────────────────────────────────────────────
+model PmsConnection {
+  id          String    @id @default(uuid())
+  hotelId     String    @unique
+  hotel       Hotel     @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  provider    String
+  isEnabled   Boolean   @default(true)
+  config      Json      @default("{}") // gizli olmayan ayarlar (adres, otel kodu, alan eşlemesi)
+  secrets     String?   @db.Text // şifreli JSON (parola, istemci sırrı…)
+  pushKeyHash String?   @unique // PUSH anahtarının sha256'sı; anahtarın kendisi saklanmaz
+  syncMinutes Int       @default(10)
+  lastSyncAt  DateTime?
+  lastOkAt    DateTime?
+  lastStatus  String? // OK | WARN | ERROR
+  lastMessage String?
+  lastResult  Json? // { received, created, updated, checkedOut, … }
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("pms_connections")
 }

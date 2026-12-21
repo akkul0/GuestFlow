@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify'
-import axios from 'axios'
+import { waIdFromPhone } from '../../common/utils/phone'
+import { sendTemplateWithName } from '../whatsapp/graph'
 
 // ─────────────────────────────────────────────────────────────
 // TOPLU ŞABLON GÖNDERİMİ
@@ -77,72 +78,21 @@ export async function sendBulkTemplate(
     return result
   }
 
-  const apiVersion = process.env.WA_API_VERSION ?? 'v21.0'
-  const url = `https://graph.facebook.com/${apiVersion}/${hotel.waPhoneNumberId}/messages`
-
   for (const guest of guests) {
-    const to = (guest.phone ?? '').replace(/[^0-9]/g, '')
+    const to = guest.phone ? waIdFromPhone(guest.phone) : ''
     if (!to) {
       result.skipped++
       continue
     }
 
-    const body = {
-      messaging_product: 'whatsapp',
-      to,
-      type: 'template',
-      template: {
-        name: opts.templateName,
-        language: { code: opts.lang },
-        components: [
-          {
-            type: 'body',
-            parameters: [{ type: 'text', text: guest.firstName || 'Misafirimiz' }],
-          },
-        ],
-      },
-    }
-
     let wamid: string | null = null
     try {
-      const res = await axios.post(url, body, {
-        headers: { Authorization: `Bearer ${hotel.waAccessToken}`, 'Content-Type': 'application/json' },
-      })
-      wamid = res.data?.messages?.[0]?.id ?? null
+      wamid = await sendTemplateWithName(hotel, to, opts.templateName, opts.lang, guest.firstName || 'Misafirimiz')
       result.sent++
     } catch (err) {
-      const e = err as {
-        response?: { data?: { error?: { message?: string; error_data?: { details?: string } } } }
-      }
-      const meta = e.response?.data?.error
-      // #132000 = değişken uyuşmazlığı → parametresiz tekrar dene
-      if (meta?.message?.includes('132000') || meta?.error_data?.details?.includes('parameter')) {
-        try {
-          const res2 = await axios.post(
-            url,
-            {
-              messaging_product: 'whatsapp',
-              to,
-              type: 'template',
-              template: { name: opts.templateName, language: { code: opts.lang } },
-            },
-            { headers: { Authorization: `Bearer ${hotel.waAccessToken}`, 'Content-Type': 'application/json' } },
-          )
-          wamid = res2.data?.messages?.[0]?.id ?? null
-          result.sent++
-        } catch (err2) {
-          const e2 = err2 as { response?: { data?: { error?: { message?: string } } } }
-          result.failed++
-          const m = e2.response?.data?.error?.message ?? 'bilinmeyen hata'
-          if (result.errors.length < 5) result.errors.push(`${guest.firstName}: ${m}`)
-          continue
-        }
-      } else {
-        result.failed++
-        const m = meta?.message ?? 'bilinmeyen hata'
-        if (result.errors.length < 5) result.errors.push(`${guest.firstName}: ${m}`)
-        continue
-      }
+      result.failed++
+      if (result.errors.length < 5) result.errors.push(`${guest.firstName}: ${(err as Error).message}`)
+      continue
     }
 
     // Başarılı gönderim → konuşma + mesaj kaydı (panelde görünsün)

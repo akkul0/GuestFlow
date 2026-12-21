@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify'
 import { authenticate, requireRole } from '../../common/guards/auth.guard'
 import dayjs from 'dayjs'
+import { dateOnly } from '../../common/utils/time'
 import { buildDailyPdf } from './report-pdf'
 import { sendDailyReportMail, isMailerConfigured } from '../../config/mailer'
 import { fetchAndAnalyzeReviews, type ReviewAnalysisResult } from '../reviews/reviews.service'
@@ -64,7 +65,7 @@ export async function reportsRoutes(app: FastifyInstance) {
 
       // Geçmiş günleri kayıtlı tablodan al (bugünden öncesi)
       const stored = await app.prisma.dailyReport.findMany({
-        where: { hotelId, date: { gte: from, lt: todayStart } },
+        where: { hotelId, date: { gte: from, lt: dateOnly(dayjs().format('YYYY-MM-DD')) } },
         orderBy: { date: 'desc' },
       })
 
@@ -209,7 +210,7 @@ export async function reportsRoutes(app: FastifyInstance) {
       if (!isMailerConfigured()) {
         throw createError(
           400,
-          'SMTP ayarları eksik. Railway → Variables: SMTP_HOST, SMTP_USER, SMTP_PASS.',
+          'SMTP ayarları eksik. .env dosyasına yazın: SMTP_HOST, SMTP_USER, SMTP_PASS.',
         )
       }
 
@@ -236,8 +237,9 @@ export async function reportsRoutes(app: FastifyInstance) {
 async function enrichWithNewGuests(app: FastifyInstance, hotelId: string, reports: any[]) {
   return Promise.all(
     reports.map(async (r) => {
-      const dayStart = dayjs(r.date).startOf('day').toDate()
-      const dayEnd = dayjs(r.date).endOf('day').toDate()
+      const ymd = new Date(r.date).toISOString().slice(0, 10)
+      const dayStart = dayjs(ymd).startOf('day').toDate()
+      const dayEnd = dayjs(ymd).endOf('day').toDate()
       const newGuests = await app.prisma.guest.count({
         where: { hotelId, checkInDate: { gte: dayStart, lte: dayEnd } },
       })
@@ -246,16 +248,30 @@ async function enrichWithNewGuests(app: FastifyInstance, hotelId: string, report
   )
 }
 
+/** Dolu oda sayısı. Aynı odadaki iki misafir iki oda sayılmaz (eskiden sayılıyordu). */
+export function occupiedRooms(guests: { id: string; roomId: string | null; phone: string | null }[]) {
+  const rooms = new Map<string, boolean>()
+  for (const g of guests) {
+    const key = g.roomId ?? `misafir:${g.id}`
+    rooms.set(key, (rooms.get(key) ?? false) || (g.phone?.length ?? 0) > 5)
+  }
+  const phoneRooms = [...rooms.values()].filter(Boolean).length
+  return { checkinRooms: rooms.size, phoneRooms, noPhoneRooms: rooms.size - phoneRooms }
+}
+
 export async function generateDailyReport(app: FastifyInstance, hotelId: string, date = new Date()) {
   const startOfDay = dayjs(date).startOf('day').toDate()
   const endOfDay = dayjs(date).endOf('day').toDate()
-  const today = dayjs(date).startOf('day').toDate()
+  // Takvim günü UTC gece yarısı olarak yazılır. Eskiden yerel gece yarısı
+  // yazılıyordu; Türkiye saatinde bu bir ÖNCEKİ güne denk gelip raporu dünün
+  // satırına kaydediyordu.
+  const today = dateOnly(dayjs(date).format('YYYY-MM-DD'))
 
   const [totalRooms, checkinGuests, messageStats, templateCounts, failureCounts, aiCount] = await Promise.all([
     app.prisma.room.count({ where: { hotelId, isActive: true } }),
     app.prisma.guest.findMany({
       where: { hotelId, isActive: true, checkInDate: { lte: endOfDay }, checkOutDate: { gte: startOfDay } },
-      select: { phone: true },
+      select: { id: true, phone: true, roomId: true },
     }),
     app.prisma.message.groupBy({
       by: ['direction', 'status'],
@@ -277,9 +293,7 @@ export async function generateDailyReport(app: FastifyInstance, hotelId: string,
     }),
   ])
 
-  const checkinRooms = checkinGuests.length
-  const phoneRooms = checkinGuests.filter((g) => g.phone?.length > 5).length
-  const noPhoneRooms = checkinRooms - phoneRooms
+  const { checkinRooms, phoneRooms, noPhoneRooms } = occupiedRooms(checkinGuests)
 
   let sent = 0, delivered = 0, failed = 0, received = 0
   for (const stat of messageStats) {
@@ -344,7 +358,7 @@ export async function computeMgbData(
         app.prisma.room.count({ where: { hotelId, isActive: true } }),
         app.prisma.guest.findMany({
           where: { hotelId, isActive: true, checkInDate: { lte: end }, checkOutDate: { gte: start } },
-          select: { id: true },
+          select: { id: true, roomId: true, phone: true },
         }),
         app.prisma.message.groupBy({
           by: ['direction', 'status'],
@@ -392,7 +406,7 @@ export async function computeMgbData(
         } else received += s._count.id
       }
       const totalMessages = sent + received
-      const occupancyPct = totalRooms > 0 ? Math.round((checkinGuests.length / totalRooms) * 100) : 0
+      const occupancyPct = totalRooms > 0 ? Math.min(100, Math.round((occupiedRooms(checkinGuests).checkinRooms / totalRooms) * 100)) : 0
       const aiRatePct = sent > 0 ? Math.round((aiCount / sent) * 100) : 0
 
       // ── Departman dağılımı (tüm talep/şikayetler) ──

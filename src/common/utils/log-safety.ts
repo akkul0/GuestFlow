@@ -4,7 +4,7 @@
 // Sorun: axios hataları, isteğin tüm yapılandırmasını (config) taşır —
 // başlıklar dahil. Pino'nun varsayılan hata serileştiricisi nesnenin tüm
 // alanlarını loga yazdığı için Meta'ya giden her başarısız istekte
-// `Authorization: Bearer <otelin WhatsApp token'ı>` Railway loglarına
+// `Authorization: Bearer <otelin WhatsApp token'ı>` loglara
 // düz metin olarak düşüyordu (tek satır ~9.500 karakter). Token'ı
 // veritabanında şifrelemek, loglarda açık kaldığı sürece bir şey kazandırmaz.
 //
@@ -81,7 +81,7 @@ export function safeErrorSerializer(err: any): SerializedError {
 // ── İstek adresindeki sırlar ─────────────────────────────────
 // Bazı dış servisler sırrı adresin içinde gönderir ve Fastify her isteğin
 // adresini loglar: sesli asistan anahtarı (?key=...) ve Meta'nın webhook
-// doğrulama jetonu (?hub.verify_token=...) Railway loglarına açıkça düşüyordu.
+// doğrulama jetonu (?hub.verify_token=...) loglara açıkça düşüyordu.
 const SECRET_QUERY_PARAMS = ['key', 'token', 'secret', 'hub.verify_token', 'access_token', 'code']
 
 export function redactUrl(url: string | undefined): string | undefined {

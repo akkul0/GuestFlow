@@ -2,7 +2,7 @@
 // DEMO RANDEVULARI — müsait saatler, takvim daveti, e-posta metinleri
 //
 // Saatler İstanbul saatiyle düşünülür (UTC+3, yaz saati yok) ve veritabanına
-// UTC olarak yazılır. Ayarlar Railway'den değiştirilebilir:
+// UTC olarak yazılır. Ayarlar .env dosyasından değiştirilebilir:
 //   DEMO_WEEKDAYS      "1,2,3,4,5"    (1 = Pazartesi … 7 = Pazar)
 //   DEMO_HOURS         "10:00-18:00"  (son randevu bitişten bir dilim önce başlar)
 //   DEMO_SLOT_MINUTES  30

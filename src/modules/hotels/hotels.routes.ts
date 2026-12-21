@@ -44,13 +44,26 @@ const coord = (min: number, max: number) => (v: unknown) =>
 const phone = (v: unknown) =>
   v === null || v === '' ? null : typeof v === 'string' && v.replace(/\D/g, '').length >= 10 ? normalizePhone(v) : INVALID
 
+const email = (v: unknown) =>
+  v === null || v === '' ? null : typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? v.trim() : INVALID
+const minutes = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 1440 ? v : INVALID)
+const timezone = (v: unknown) => {
+  if (typeof v !== 'string') return INVALID
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: v })
+    return v
+  } catch {
+    return INVALID
+  }
+}
+
 const SETTINGS_FIELDS: Record<string, FieldRule> = {
   // Otel yöneticisinin değiştirebildikleri
   name: { parse: str(200) },
   phone: { parse: nullableStr(50) },
   email: { parse: nullableStr(200) },
   address: { parse: nullableStr(500) },
-  timezone: { parse: str(64) },
+  timezone: { parse: timezone },
   aiEnabled: { parse: bool },
   aiSystemPrompt: { parse: nullableStr(20000) },
   autoTranslate: { parse: bool },
@@ -61,6 +74,12 @@ const SETTINGS_FIELDS: Record<string, FieldRule> = {
   welcomeTemplateName: { parse: nullableStr(200) },
   welcomeTemplateLang: { parse: str(10) },
   fallbackOrderPhone: { parse: phone },
+  // Aşağıdakiler veritabanında vardı ama panelden değiştirilemiyordu
+  guestRelationsPhone: { parse: phone },
+  reportEmail: { parse: email },
+  slaMinutes: { parse: minutes },
+  staffTemplateName: { parse: nullableStr(200) },
+  staffTemplateLang: { parse: str(10) },
   // Platform yönetimli bağlantı alanları (Embedded Signup sonrası buraya
   // onboarding akışı yazar; elle değişiklik yalnızca SUPER_ADMIN)
   waPhoneNumberId: { parse: nullableStr(64), platform: true },
@@ -426,6 +445,7 @@ export async function hotelsRoutes(app: FastifyInstance) {
           latitude: true, longitude: true, address: true,
           fallbackOrderPhone: true, elevenLabsAgentId: true,
           autoWelcomeEnabled: true, welcomeTemplateName: true, welcomeTemplateLang: true,
+          guestRelationsPhone: true, reportEmail: true, slaMinutes: true, staffTemplateName: true, staffTemplateLang: true,
           // Never return waAccessToken or waWebhookSecret
         },
       })

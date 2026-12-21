@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin'
 import { FastifyInstance } from 'fastify'
 import { PrismaClient } from '@prisma/client'
+import { PrismaPg } from '@prisma/adapter-pg'
 import { decryptSecret, encryptSecret } from '../common/utils/secrets'
 
 declare module 'fastify' {
@@ -51,6 +52,16 @@ function encryptData(data: unknown): unknown {
 
 export function createPrismaClient(log?: { error: (obj: object, msg: string) => void }) {
   const base = new PrismaClient({
+    // Prisma 7: Rust motoru yok, sorgular doğrudan pg sürücüsüyle gider.
+    adapter: new PrismaPg({
+      connectionString: process.env.DATABASE_URL,
+      max: parseInt(process.env.DB_POOL_MAX ?? '15', 10),
+      connectionTimeoutMillis: 10_000,
+    }),
+    // Fotoğraf/ses base64'ü (dosya başına ~20 MB'a kadar) varsayılan olarak
+    // OKUNMAZ. Eskiden sohbeti açmak, o sohbetteki bütün medyayı veritabanından
+    // çekip panele gönderiyordu. Gereken tek yer: ChatService.getMessageMedia.
+    omit: { message: { mediaData: true } },
     log: process.env.NODE_ENV === 'development' ? ['query', 'warn', 'error'] : ['error'],
   })
 

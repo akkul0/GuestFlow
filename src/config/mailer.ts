@@ -4,7 +4,7 @@ import { logger } from './logger'
 // ─────────────────────────────────────────────────────────────
 // SMTP posta gönderici — gece raporu (PDF) buradan gider.
 //
-// Railway ortam değişkenleri (Variables):
+// Ortam değişkenleri (.env):
 //   SMTP_HOST  örn. smtp.gmail.com
 //   SMTP_PORT  örn. 465 (SSL) veya 587 (STARTTLS)
 //   SMTP_USER  gönderen hesap (örn. otel@gmail.com)

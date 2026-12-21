@@ -5,7 +5,7 @@ import { sendPlainMail, isMailerConfigured } from '../../config/mailer'
 // PLATFORM ALARMLARI
 //
 // Sorunları kullanıcılar fark etmeden önce platform yöneticisi görsün diye.
-//  • Her alarm loga "ALARM:" önekiyle yazılır (Railway loglarında aranabilir).
+//  • Her alarm loga "ALARM:" önekiyle yazılır (loglarda aranabilir).
 //  • ALERT_EMAIL tanımlı ve SMTP yapılandırılmışsa e-posta gider.
 //  • Aynı alarm (aynı key) 30 dakikada en fazla BİR kez e-postalanır: art arda
 //    tekrarlayan bir sorun posta kutusunu doldurmaz.
@@ -53,7 +53,7 @@ export async function raiseAlert(app: FastifyInstance, alert: AlertInput): Promi
     ...Object.entries(alert.context ?? {}).map(([k, v]) => `${k}: ${v ?? '-'}`),
     '',
     `Zaman: ${new Date().toISOString()}`,
-    'Aynı alarm 30 dakika boyunca tekrar e-postalanmaz; Railway loglarında "ALARM:" diye aratın.',
+    'Aynı alarm 30 dakika boyunca tekrar e-postalanmaz; sunucu loglarında "ALARM:" diye aratın.',
   ].filter((l, i, arr) => !(l === '' && arr[i - 1] === ''))
 
   const res = await sendPlainMail({ to, subject: `[StayLine ALARM] ${alert.title}`, text: lines.join('\n') })

@@ -46,36 +46,4 @@ export async function aiRoutes(app: FastifyInstance) {
       return reply.send({ language })
     },
   })
-
-  // POST /ai/suggest
-  app.post<{ Body: { conversationId: string } }>('/suggest', {
-    schema: {
-      tags: ['AI'],
-      summary: 'Get AI reply suggestion for a conversation',
-      body: {
-        type: 'object',
-        required: ['conversationId'],
-        properties: {
-          conversationId: { type: 'string' },
-        },
-      },
-    },
-    handler: async (request, reply) => {
-      const conversation = await app.prisma.conversation.findFirst({
-        where: { id: request.body.conversationId, hotelId: request.user.hotelId },
-        include: {
-          hotel: true,
-          guest: true,
-          messages: { orderBy: { createdAt: 'desc' }, take: 10 },
-        },
-      })
-
-      if (!conversation) {
-        return reply.status(404).send({ error: 'Conversation not found' })
-      }
-
-      const suggestion = await aiService.generateReply(conversation)
-      return reply.send({ suggestion })
-    },
-  })
 }

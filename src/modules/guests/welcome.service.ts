@@ -1,6 +1,6 @@
 import { waIdFromPhone } from '../../common/utils/phone'
 import { FastifyInstance } from 'fastify'
-import axios from 'axios'
+import { sendTemplateWithName } from '../whatsapp/graph'
 
 // ─────────────────────────────────────────────────────────────
 // OTOMATİK KARŞILAMA
@@ -32,7 +32,7 @@ interface WelcomeGuest {
   id: string
   firstName: string
   lastName: string
-  phone: string
+  phone: string | null
   language: string | null
   welcomeSentAt: Date | null
 }
@@ -72,63 +72,12 @@ export async function maybeSendWelcome(
     if (!to) return
 
     const lang = hotel.welcomeTemplateLang ?? guest.language ?? 'tr'
-    const apiVersion = process.env.WA_API_VERSION ?? 'v21.0'
-    const url = `https://graph.facebook.com/${apiVersion}/${hotel.waPhoneNumberId}/messages`
-
-    // Şablon gövdesi: {{1}} varsa misafirin adıyla doldurulur.
-    // (Değişkensiz şablonlarda components boş bırakılır — Meta yok sayar.)
-    const body = {
-      messaging_product: 'whatsapp',
-      to,
-      type: 'template',
-      template: {
-        name: hotel.welcomeTemplateName,
-        language: { code: lang },
-        components: [
-          {
-            type: 'body',
-            parameters: [{ type: 'text', text: guest.firstName || 'Misafirimiz' }],
-          },
-        ],
-      },
-    }
-
     let wamid: string | null = null
     try {
-      const res = await axios.post(url, body, {
-        headers: {
-          Authorization: `Bearer ${hotel.waAccessToken}`,
-          'Content-Type': 'application/json',
-        },
-      })
-      wamid = res.data?.messages?.[0]?.id ?? null
+      wamid = await sendTemplateWithName(hotel, to, hotel.welcomeTemplateName, lang, guest.firstName || 'Misafirimiz')
     } catch (err) {
-      const e = err as { response?: { data?: { error?: { message?: string; error_data?: { details?: string } } } } }
-      const meta = e.response?.data?.error
-      // #132000 = değişken sayısı uyuşmuyor (şablonda {{1}} yok demektir):
-      // parametresiz tekrar dene.
-      if (meta?.message?.includes('132000') || meta?.error_data?.details?.includes('parameter')) {
-        try {
-          const res2 = await axios.post(
-            url,
-            {
-              messaging_product: 'whatsapp',
-              to,
-              type: 'template',
-              template: { name: hotel.welcomeTemplateName, language: { code: lang } },
-            },
-            { headers: { Authorization: `Bearer ${hotel.waAccessToken}`, 'Content-Type': 'application/json' } },
-          )
-          wamid = res2.data?.messages?.[0]?.id ?? null
-        } catch (err2) {
-          const e2 = err2 as { response?: { data?: unknown } }
-          app.log.error({ err: e2.response?.data ?? err2, guestId: guest.id }, 'Otomatik karşılama gönderilemedi (parametresiz deneme)')
-          return
-        }
-      } else {
-        app.log.error({ err: e.response?.data ?? err, guestId: guest.id }, 'Otomatik karşılama gönderilemedi')
-        return
-      }
+      app.log.error({ err, guestId: guest.id }, 'Otomatik karşılama gönderilemedi')
+      return
     }
 
     // Gönderim başarılı → welcomeSentAt işaretle (tekrar gitmez)

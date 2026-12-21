@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { dateOnly, localClock } from '../../common/utils/time'
 import type { ReviewAnalysisResult } from './reviews.service'
 
 // ─────────────────────────────────────────────────────────────
@@ -17,8 +18,7 @@ export async function saveReviewSnapshot(
   analysis: ReviewAnalysisResult,
 ): Promise<void> {
   try {
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
+    const today = dateOnly(localClock().date)
     const lowStar = analysis.reviews.filter((r) => r.rating > 0 && r.rating <= 3).length
 
     await app.prisma.reviewSnapshot.upsert({
