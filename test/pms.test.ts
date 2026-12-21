@@ -38,6 +38,12 @@ describe('alan okuma', () => {
     expect(splitName('Mrs. Anna Maria Schmidt')).toEqual({ firstName: 'Anna Maria', lastName: 'Schmidt' })
     expect([statusFromText('CheckOut', 'IN_HOUSE'), statusFromText('Due In', 'IN_HOUSE'), statusFromText('İçeride', 'RESERVED')]).toEqual(['CHECKED_OUT', 'RESERVED', 'IN_HOUSE'])
   })
+  it('büyük harfli adları düzeltir', () => {
+    const n = (name: string, nationality: string) => rowToStay({ id: 1, name, nationality }, 'IN_HOUSE')
+    expect(n('YILDIZ, IŞIL', 'TR')).toMatchObject({ firstName: 'Işıl', lastName: 'Yıldız' })
+    expect(n('SCHMIDT, HANS-DIETER', 'DE')).toMatchObject({ firstName: 'Hans-Dieter', lastName: 'Schmidt' })
+    expect(n('Jan de Vries', 'NL')).toMatchObject({ firstName: 'Jan de', lastName: 'Vries' })
+  })
   it('bilinmeyen alan adını eşlemeyle okur', () => {
     const s = rowToStay({ rez: { kod: 9 }, OdaNo: '12', ek: [{ c: '555' }] }, 'IN_HOUSE', { externalId: 'rez.kod', phone: 'ek.0.c' })
     expect(s).toMatchObject({ externalId: '9', roomNumber: '12', phone: '555' })

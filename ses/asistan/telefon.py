@@ -75,20 +75,20 @@ class HamPCM(FrameSerializer):
     async def setup(self, setup: FrameProcessorSetup):
         self._giris_hizi = setup.audio_in_sample_rate
 
-    async def serialize(self, frame: Frame):
+    async def serialize(self, frame: Frame) -> list[str | bytes]:
         if isinstance(frame, InterruptionFrame):
-            return "temizle"
+            return ["temizle"]
         if isinstance(frame, OutputAudioRawFrame):
             veri = await self._cikis.resample(frame.audio, frame.sample_rate, TEL_SR)
-            return veri or None
-        return None
+            return [veri] if veri else []
+        return []
 
-    async def deserialize(self, data):
+    async def deserialize(self, data) -> list[Frame]:
         if isinstance(data, bytes) and data:
             veri = await self._giris.resample(data, TEL_SR, self._giris_hizi)
             if veri:
-                return InputAudioRawFrame(audio=veri, num_channels=1, sample_rate=self._giris_hizi)
-        return None
+                return [InputAudioRawFrame(audio=veri, num_channels=1, sample_rate=self._giris_hizi)]
+        return []
 
 
 app = FastAPI()

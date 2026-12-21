@@ -53,6 +53,17 @@ export function readField(row: any, field: FieldName, mapping: Record<string, st
   return undefined
 }
 
+/** Otel programları adları genelde BÜYÜK HARF tutar; misafire "Sayın YILMAZ" yazılmasın. */
+export function properCase(name: unknown, nationality?: unknown): string | undefined {
+  if (name === null || name === undefined) return undefined
+  const s = String(name).trim()
+  if (s.length < 3 || s !== s.toLocaleUpperCase('tr') && s !== s.toUpperCase()) return s
+  // Türkçede I→ı, İ→i; diğer dillerde I→i
+  const tr = /^t(r|ur|ürk|urk)/i.test(String(nationality ?? '')) || /[ĞŞİ]/.test(s)
+  const l = tr ? 'tr' : 'en'
+  return s.toLocaleLowerCase(l).replace(/(^|[\s'’-])(\p{L})/gu, (_, a, c) => a + c.toLocaleUpperCase(l))
+}
+
 /** Ham satırı konaklamaya çevirir; kimliği yoksa null. */
 export function rowToStay(row: any, fallback: StayStatus, mapping: Record<string, string> = {}): Stay | null {
   const get = (f: FieldName) => readField(row, f, mapping)
@@ -62,8 +73,8 @@ export function rowToStay(row: any, fallback: StayStatus, mapping: Record<string
   const parsed = staySchema.safeParse({
     externalId: get('externalId'),
     status: status === undefined ? fallback : statusFromText(status, fallback),
-    firstName: get('firstName') ?? full.firstName,
-    lastName: get('lastName') ?? full.lastName,
+    firstName: properCase(get('firstName') ?? full.firstName, get('nationality')),
+    lastName: properCase(get('lastName') ?? full.lastName, get('nationality')),
     phone: get('phone'),
     email: get('email'),
     nationality: get('nationality'),

@@ -188,7 +188,7 @@ export async function applyStays(
     const early = gone.filter((g) => !due.includes(g))
     const listedInHouse = data.stays.some((s) => s.status === 'IN_HOUSE')
     // PMS arızasında boş ya da yarım liste gelebilir: oteli boşaltma
-    const suspicious = early.length > 0 && (!listedInHouse || (early.length >= 10 && early.length > inHouse.length * 0.7))
+    const suspicious = early.length > 0 && (!listedInHouse || (early.length >= 5 && early.length > inHouse.length * 0.7))
     if (suspicious) r.warnings.push(`Listede ${early.length} konaklayan görünmüyor; liste eksik olabileceği için çıkışları yapılmadı`)
     const leaving = suspicious ? due : gone
     if (leaving.length) {

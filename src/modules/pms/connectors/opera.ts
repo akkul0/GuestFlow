@@ -1,5 +1,6 @@
 import { addDays, localClock } from '../../../common/utils/time'
 import { pmsRequest } from '../http'
+import { properCase } from '../pick'
 import { parseDate, Connector, ConnectorContext, PmsError, Stay, staySchema, StayStatus } from '../types'
 
 // Oracle OPERA Cloud (OHIP). Otel, Oracle portalında uygulama açıp anahtarını
@@ -46,8 +47,8 @@ function toStay(r: any, status: StayStatus): { stay: Stay; profileId?: string } 
   const parsed = staySchema.safeParse({
     externalId: (ids.find((i) => i?.type === 'Reservation') ?? ids[0])?.id,
     status,
-    firstName: g.givenName,
-    lastName: g.surname,
+    firstName: properCase(g.givenName, g.nationality),
+    lastName: properCase(g.surname, g.nationality),
     phone: phoneOf(g),
     email: typeof g.email === 'string' ? g.email : undefined,
     nationality: typeof g.nationality === 'string' ? g.nationality : g.address?.country?.code,

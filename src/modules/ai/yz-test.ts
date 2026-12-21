@@ -104,7 +104,7 @@ async function examine(model: string | null) {
 }
 
 async function main() {
-  const models = process.argv.slice(2)
+  const models = process.argv.slice(2).filter((m) => m && m !== 'local' && m !== 'anthropic')
   if (models.length) process.env.AI_PROVIDER = 'local'
   const lines: string[] = []
   for (const m of models.length ? models : [null]) lines.push(`${m ?? 'Ayarlı model'}: ${await examine(m)}`)

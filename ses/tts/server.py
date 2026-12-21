@@ -27,7 +27,8 @@ import torchaudio
 from silero_vad import get_speech_timestamps, load_silero_vad
 
 import torch.nn.functional as F
-from chatterbox.models.s3tokenizer import drop_invalid_tokens
+from chatterbox.models.s3gen import S3GEN_SR
+from chatterbox.models.s3tokenizer import S3_TOKEN_RATE, drop_invalid_tokens
 from chatterbox.models.t3.modules.cond_enc import T3Cond
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS, punc_norm
 
@@ -46,13 +47,16 @@ SES_KLASORU = os.getenv("TTS_SES_KLASORU", "/sesler")
 SICAKLIK = float(os.getenv("TTS_SICAKLIK", "0.6"))   # düşük = daha düzgün, daha az "yapay" ses
 ABARTI = float(os.getenv("TTS_ABARTI", "0.4"))       # duygu/vurgu miktarı
 CFG = float(os.getenv("TTS_CFG", "0.5"))             # metne bağlılık
+TEKRAR = float(os.getenv("TTS_TEKRAR", "2.0"))       # aynı sesi tekrarlama cezası
 TEMIZLE = os.getenv("TTS_TEMIZLE", "1") != "0"        # konuşma dışı sesleri (hırıltı, gurultu) at
 
 algilayici = LanguageDetectorBuilder.from_languages(*DILLER).build()
 
 cihaz = "cuda" if torch.cuda.is_available() else "cpu"
 log.info("Model yükleniyor (%s)… ilk açılışta ~3 GB iner", cihaz)
-model = ChatterboxMultilingualTTS.from_pretrained(device=cihaz)
+# V3: aynı büyüklükte, daha az uydurma ses. Eskisine dönmek için .env'ye TTS_SURUM=v2
+SURUM = os.getenv("TTS_SURUM") or "v3"
+model = ChatterboxMultilingualTTS.from_pretrained(device=cihaz, t3_model=SURUM)
 varsayilan_ses = model.conds
 
 # Dile özel sesler (varsa)
@@ -157,11 +161,13 @@ def uret(metin: str, dil: str) -> np.ndarray:
         with torch.inference_mode():
             st = model.t3.inference(
                 t3_cond=model.conds.t3, text_tokens=tt, max_new_tokens=en_cok,
-                temperature=SICAKLIK, cfg_weight=cfg, repetition_penalty=2.0, min_p=0.05, top_p=1.0,
+                temperature=SICAKLIK, cfg_weight=cfg, repetition_penalty=TEKRAR, min_p=0.05, top_p=1.0,
             )
             st = drop_invalid_tokens(st[0]).to(model.device)
             wav, _ = model.s3gen.inference(speech_tokens=st, ref_dict=model.conds.gen)
             wav = wav.squeeze(0).detach().cpu().numpy()
+            # Son belirteç yaklaşık 40 ms'lik cızırtıya dönüşüyor; atılır
+            wav = wav[: max(1, int(st.shape[-1]) - 1) * (S3GEN_SR // S3_TOKEN_RATE)]
             wav = model.watermarker.apply_watermark(wav, sample_rate=model.sr)
         wav = torch.from_numpy(wav).unsqueeze(0)
     wav = wav.squeeze(0).numpy()
@@ -238,7 +244,7 @@ async def baslangic():
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "cihaz": cihaz, "sesler": sorted(sesler), "hazir": len(onbellek)}
+    return {"ok": True, "cihaz": cihaz, "surum": SURUM, "sesler": sorted(sesler), "hazir": len(onbellek)}
 
 
 @app.post("/v1/audio/speech")

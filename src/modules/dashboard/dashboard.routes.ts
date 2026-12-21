@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify'
-import { authenticate } from '../../common/guards/auth.guard'
+import { authenticate, departmentScopeOf } from '../../common/guards/auth.guard'
 import dayjs from 'dayjs'
 import { occupiedRooms } from '../reports/reports.routes'
 
@@ -25,6 +25,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
         recentOrders,
         openRequests,
         todayComplaints,
+        openOrders,
+        today,
       ] = await Promise.all([
           getRoomStats(app, hotelId),
           getMessageStats(app, hotelId, from.toDate(), to.toDate()),
@@ -34,6 +36,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
           getRecentOrders(app, hotelId),
           app.prisma.order.count({ where: { hotelId, isRequest: true, deletedAt: null, status: { in: ['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS'] } } }),
           app.prisma.order.count({ where: { hotelId, isComplaint: true, createdAt: { gte: todayStart } } }),
+          getOpenOrders(app, hotelId, departmentScopeOf(request.user)),
+          getToday(app, hotelId, todayStart),
         ])
 
       return reply.send({
@@ -46,6 +50,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
         recentOrders,
         openRequests,
         todayComplaints,
+        openOrders,
+        today,
       })
     },
   })
@@ -221,4 +227,42 @@ async function getUnmatchedCount(app: FastifyInstance, hotelId: string) {
   return app.prisma.conversation.count({
     where: { hotelId, guestId: null, deletedAt: null, status: { not: 'ARCHIVED' } },
   })
+}
+
+/** En uzun bekleyenden başlayarak açık talepler: ekranın "sırada" listesi. */
+async function getOpenOrders(app: FastifyInstance, hotelId: string, scope: string | null) {
+  return app.prisma.order.findMany({
+    where: {
+      hotelId, isRequest: true, deletedAt: null, status: { in: ['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS'] },
+      ...(scope && { departmentId: scope }),
+    },
+    orderBy: { createdAt: 'asc' },
+    take: 50,
+    select: {
+      id: true, roomNumber: true, requestText: true, urgency: true, status: true, isComplaint: true, createdAt: true, escalatedAt: true,
+      department: { select: { id: true, name: true } },
+      handledBy: { select: { firstName: true, lastName: true } },
+    },
+  })
+}
+
+async function getToday(app: FastifyInstance, hotelId: string, start: Date) {
+  const day = new Date(`${dayjs().format('YYYY-MM-DD')}T00:00:00Z`)
+  const within = { gte: day, lt: new Date(day.getTime() + 24 * 3600_000) }
+  const [arrivals, departures, resolved, hotel] = await Promise.all([
+    app.prisma.guest.count({ where: { hotelId, checkInDate: within } }),
+    app.prisma.guest.count({ where: { hotelId, checkOutDate: within } }),
+    app.prisma.order.findMany({
+      where: { hotelId, isRequest: true, status: 'DONE', deletedAt: null, resolvedAt: { gte: start } },
+      select: { createdAt: true, resolvedAt: true },
+    }),
+    app.prisma.hotel.findUnique({ where: { id: hotelId }, select: { slaMinutes: true } }),
+  ])
+  const times = resolved.map((o) => (o.resolvedAt!.getTime() - o.createdAt.getTime()) / 60_000).sort((a, b) => a - b)
+  return {
+    arrivals, departures, resolved: resolved.length,
+    // Ortanca: gece unutulup sabah kapatılan tek talep ortalamayı bozmasın
+    medianResolveMinutes: times.length ? Math.round(times[Math.floor(times.length / 2)]) : null,
+    slaMinutes: hotel?.slaMinutes ?? 15,
+  }
 }

@@ -1,7 +1,7 @@
 """
 StayLine ses asistanı — ElevenLabs'in yerine, tamamen bu sunucuda çalışır.
 
-  misafir konuşur → Whisper (yazıya çevirir) → Gemma (cevabı yazar)
+  misafir konuşur → Whisper (yazıya çevirir) → yerel dil modeli (cevabı yazar)
   → Chatterbox (sese çevirir) → misafir duyar
 
 Çağrı bitince konuşma dökümü backend'e gönderilir (/voice/call-ended,
@@ -11,6 +11,7 @@ açılır ve ilgili personele WhatsApp bildirimi gider.
 Şimdilik tarayıcıdan test edilir: http://127.0.0.1:7860
 (yalnızca bu bilgisayardan açılır). Oda telefonu bağlantısı sonra eklenecek.
 """
+import asyncio
 import os
 import re
 import uuid
@@ -129,18 +130,54 @@ async def otel_bilgisi() -> tuple[str, str]:
         return "otelimiz", ""
 
 
-async def dusunme_kapatilabilir_mi() -> bool:
-    """Model 'düşünme' modunu kapatmayı destekliyor mu (yavaşlığı önler)."""
+_model: str | None = None
+_dusunme_kapali: bool | None = None
+
+
+async def kullanilacak_model() -> str:
+    """Ayardaki model kurulu değilse kurulu olanların en büyüğü (backend de aynısını yapar)."""
+    global _model
+    if _model:
+        return _model
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            liste = (await c.get(f"{LLM_URL}/api/tags")).json().get("models") or []
+    except Exception as e:
+        logger.warning(f"Model listesi alınamadı: {e}")
+        return LLM_MODEL
+    adlar = {m["name"] for m in liste}
+    if LLM_MODEL in adlar or f"{LLM_MODEL}:latest" in adlar:
+        _model = LLM_MODEL
+        return _model
+    adaylar = [m for m in liste if not re.search(r"embed|bge|minilm", m["name"], re.I)]
+    if not adaylar:
+        logger.error("Hiç dil modeli kurulu değil: ollama pull ile bir model indirin")
+        return LLM_MODEL
+    _model = max(adaylar, key=lambda m: m.get("size", 0))["name"]
+    logger.warning(f"{LLM_MODEL} kurulu değil; {_model} kullanılıyor")
+    return _model
+
+
+async def modeli_hazirla(sistem: str, karsilama: str) -> bool:
+    """Görüşmenin talimatını ve otel bilgisini modele önceden okutur.
+
+    Model aynı başlangıcı ikinci kez okumaz (önbellek). Misafir karşılamayı
+    dinlerken bu iş bittiği için ilk cevap, bilgi bankasının okunmasını beklemez.
+    Dönen değer: model 'düşünme' modunu kapatmayı destekliyor mu.
+    """
+    global _dusunme_kapali
+    mesajlar = [{"role": "system", "content": sistem}, {"role": "assistant", "content": karsilama}]
+    govde = {"model": await kullanilacak_model(), "messages": mesajlar, "max_tokens": 1}
     try:
         async with httpx.AsyncClient(timeout=60) as c:
-            r = await c.post(
-                f"{LLM_URL}/v1/chat/completions",
-                json={"model": LLM_MODEL, "messages": [{"role": "user", "content": "1"}],
-                      "max_tokens": 1, "reasoning_effort": "none"},
-            )
-            return r.status_code == 200
-    except Exception:
-        return False
+            if _dusunme_kapali is not False:
+                r = await c.post(f"{LLM_URL}/v1/chat/completions", json={**govde, "reasoning_effort": "none"})
+                _dusunme_kapali = r.status_code == 200
+            if not _dusunme_kapali:
+                await c.post(f"{LLM_URL}/v1/chat/completions", json=govde)
+    except Exception as e:
+        logger.warning(f"Model ısıtılamadı: {e}")
+    return bool(_dusunme_kapali)
 
 
 def dil_kurali() -> str:
@@ -200,17 +237,25 @@ async def dokumu_gonder(context: LLMContext, gorusme: str) -> None:
     if not any(t["role"] == "user" for t in turns):
         logger.info("Misafir hiç konuşmadı; döküm gönderilmedi")
         return
-    try:
-        async with httpx.AsyncClient(timeout=30) as c:
-            r = await c.post(
-                f"{API}/voice/call-ended",
-                headers={"x-voice-secret": SIR},
-                json={"type": "post_call_transcription",
-                      "data": {"transcript": turns, "conversation_id": gorusme, "agent_id": AJAN}},
-            )
-            logger.info(f"Döküm gönderildi ({len(turns)} satır): {r.status_code} {r.text[:120]}")
-    except Exception as e:
-        logger.error(f"Döküm gönderilemedi: {e}")
+    # Talepler bu dökümden açılır: backend o an yeniden başlıyorsa vazgeçme.
+    # Aynı görüşme iki kez giderse backend ikincisini yok sayar.
+    for bekle in (0, 5, 20, 60):
+        await asyncio.sleep(bekle)
+        try:
+            async with httpx.AsyncClient(timeout=30) as c:
+                r = await c.post(
+                    f"{API}/voice/call-ended",
+                    headers={"x-voice-secret": SIR},
+                    json={"type": "post_call_transcription",
+                          "data": {"transcript": turns, "conversation_id": gorusme, "agent_id": AJAN}},
+                )
+            if r.status_code < 500:
+                logger.info(f"Döküm gönderildi ({len(turns)} satır): {r.status_code}")
+                return
+            logger.warning(f"Döküm kabul edilmedi ({r.status_code}); tekrar denenecek")
+        except Exception as e:
+            logger.warning(f"Döküm gönderilemedi ({e}); tekrar denenecek")
+    logger.error(f"Döküm hiç gönderilemedi: {gorusme}")
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments | None = None, telefon: bool = False) -> None:
@@ -228,8 +273,14 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments | None 
         settings=OpenAITTSService.Settings(voice="alloy", model="chatterbox"),
         sample_rate=24000,  # ses servisi her zaman 24 kHz döndürür
     )
-    ayarlar = OLLamaLLMService.Settings(model=LLM_MODEL, system_instruction=sistem_metni(otel, bilgi))
-    if await dusunme_kapatilabilir_mi():
+    sistem = sistem_metni(otel, bilgi)
+    ayarlar = OLLamaLLMService.Settings(model=await kullanilacak_model(), system_instruction=sistem)
+    isitma: asyncio.Task | None = None
+    if _dusunme_kapali is None:
+        await modeli_hazirla(sistem, karsilama_metni(otel))  # ilk görüşme: sonucu bilmek gerekiyor
+    else:
+        isitma = asyncio.create_task(modeli_hazirla(sistem, karsilama_metni(otel)))
+    if _dusunme_kapali:
         ayarlar.extra = {"reasoning_effort": "none"}
     llm = OLLamaLLMService(base_url=f"{LLM_URL}/v1", settings=ayarlar)
 
@@ -286,6 +337,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments | None 
         await runner.cancel()
 
     await runner.run()
+    if isitma:
+        isitma.cancel()
 
 
 async def bot(runner_args: RunnerArguments):

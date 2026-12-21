@@ -2,6 +2,16 @@
 # Ana docker-compose.yml'ye .env'deki COMPOSE_FILE ile eklenir; yollar ana
 # dosyanın klasörüne (stayline-sunucu) göredir. Kurulum: GuestFlow/ses/telefon-kur.sh
 services:
+  ollama:
+    environment:
+      # Backend de 12288 ister (LOCAL_LLM_NUM_CTX). İkisi farklı olursa Ollama
+      # modeli her WhatsApp mesajı ↔ telefon geçişinde bellekten atıp yeniden
+      # yükler ve görüşme saniyelerce donar.
+      OLLAMA_CONTEXT_LENGTH: ${LOCAL_LLM_NUM_CTX:-12288}
+      OLLAMA_FLASH_ATTENTION: "1"
+      # Model bellekten hiç atılmasın; yeniden yüklemesi 10 saniyeyi bulur
+      OLLAMA_KEEP_ALIVE: "-1"
+
   santral:
     build: ./GuestFlow/ses/santral
     profiles: [telefon]
