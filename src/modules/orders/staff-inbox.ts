@@ -48,6 +48,6 @@ export async function handleStaffMessage(
     return true
   }
 
-  await say(`Merhaba ${staff.firstName}, talep bildirimleriniz 24 saat açık. Talepleri bildirimdeki düğmelerle ya da panelden yönetebilirsiniz.`)
+  await say(`Merhaba ${staff.firstName}, talep bildirimleriniz 24 saat açık. Talepleri bildirimdeki düğmelerle ya da panelden yönetebilirsiniz. Asistanı misafir gibi denemek için "misafir" yazın.`)
   return true
 }

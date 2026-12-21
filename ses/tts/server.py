@@ -47,7 +47,7 @@ SES_KLASORU = os.getenv("TTS_SES_KLASORU", "/sesler")
 SICAKLIK = float(os.getenv("TTS_SICAKLIK", "0.6"))   # düşük = daha düzgün, daha az "yapay" ses
 ABARTI = float(os.getenv("TTS_ABARTI", "0.4"))       # duygu/vurgu miktarı
 CFG = float(os.getenv("TTS_CFG", "0.5"))             # metne bağlılık
-TEKRAR = float(os.getenv("TTS_TEKRAR", "2.0"))       # aynı sesi tekrarlama cezası
+TEKRAR = float(os.getenv("TTS_TEKRAR") or ("2.0" if os.getenv("TTS_SURUM") == "v2" else "1.2"))       # aynı sesi tekrarlama cezası
 TEMIZLE = os.getenv("TTS_TEMIZLE", "1") != "0"        # konuşma dışı sesleri (hırıltı, gurultu) at
 
 algilayici = LanguageDetectorBuilder.from_languages(*DILLER).build()

@@ -253,7 +253,9 @@ export async function whatsappRoutes(app: FastifyInstance) {
       where: { hotelId_waContactId: { hotelId: targetHotel.id, waContactId: from } },
       select: { deletedAt: true },
     })
-    if (parsed.buttonId?.startsWith('order:') || !guestChat || guestChat.deletedAt) {
+    // Asistanı kendi numarasından denemek isteyen personel "misafir" yazar.
+    const asGuest = parsed.body?.trim().toLocaleLowerCase('tr') === 'misafir'
+    if (parsed.buttonId?.startsWith('order:') || (!asGuest && (!guestChat || guestChat.deletedAt))) {
       if (await handleStaffMessage(app, targetHotel.id, from, parsed.buttonId)) return
     }
 

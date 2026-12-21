@@ -147,6 +147,16 @@ describe('personel bildirimi', () => {
     expect(await app.prisma.conversation.count()).toBe(0)
   })
 
+  it('personel yazınca sohbet açılmaz; "misafir" yazarsa asistanı deneyebilir', async () => {
+    await h.user('MANAGER', 'mudur', { whatsappPhone: '905329998877' })
+    await text(h, '905329998877', 'merhaba')
+    expect((await until(() => toGuest('905329998877')[0])).text).toContain('"misafir" yazın')
+    expect(await app.prisma.conversation.count()).toBe(0)
+    outside.reply = () => 'Hoş geldiniz.'
+    await text(h, '905329998877', 'Misafir'); await until(() => toGuest('905329998877')[1])
+    await text(h, '905329998877', 'havuz açık mı'); const r = await until(() => toGuest('905329998877')[2])
+    expect(r.text).toBe('Hoş geldiniz.')
+  })
   it('başka otelin talebini düğmeyle değiştiremez', async () => {
     const h2 = await makeHotel('ikinci')
     await h.user('MANAGER', 'mudur', { whatsappPhone: '905329998877' })
