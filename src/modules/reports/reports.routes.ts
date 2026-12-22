@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify'
-import { authenticate, requireRole } from '../../common/guards/auth.guard'
+import { MANAGERS, requireRole } from '../../common/guards/auth.guard'
 import dayjs from 'dayjs'
 import { dateOnly } from '../../common/utils/time'
 import { buildDailyPdf } from './report-pdf'
@@ -10,7 +10,8 @@ import { AiService } from '../ai/ai.service'
 import { createError } from '../../common/utils/errors'
 
 export async function reportsRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', authenticate)
+  // Raporlar misafir adı, telefonu ve şikâyet metni içerir: yalnızca yönetim
+  app.addHook('preHandler', requireRole(...MANAGERS))
 
   // GET /reports/crm
   app.get<{ Querystring: { from?: string; to?: string; page?: string; limit?: string } }>('/crm', {
@@ -18,8 +19,8 @@ export async function reportsRoutes(app: FastifyInstance) {
     handler: async (request, reply) => {
       const from = request.query.from ? new Date(request.query.from) : dayjs().startOf('month').toDate()
       const to = request.query.to ? new Date(request.query.to) : new Date()
-      const page = parseInt(request.query.page ?? '1')
-      const limit = parseInt(request.query.limit ?? '50')
+      const page = Math.max(1, parseInt(request.query.page ?? '1') || 1)
+      const limit = Math.min(200, Math.max(1, parseInt(request.query.limit ?? '50') || 50))
       const skip = (page - 1) * limit
 
       const [items, total] = await Promise.all([
@@ -144,7 +145,6 @@ export async function reportsRoutes(app: FastifyInstance) {
   // GET /reports/agent-performance
   app.get<{ Querystring: { from?: string; to?: string } }>('/agent-performance', {
     schema: { tags: ['Reports'], summary: 'Agent response time and message count report' },
-    preHandler: requireRole('HOTEL_ADMIN', 'MANAGER', 'SUPER_ADMIN'),
     handler: async (request, reply) => {
       const from = request.query.from ? new Date(request.query.from) : dayjs().startOf('month').toDate()
       const to = request.query.to ? new Date(request.query.to) : new Date()
@@ -193,7 +193,6 @@ export async function reportsRoutes(app: FastifyInstance) {
   // gönderimle BİREBİR aynı kodu kullanır (test = gerçek).
   app.post('/send-mail-now', {
     schema: { tags: ['Reports'], summary: 'Send the daily PDF report by e-mail now' },
-    preHandler: requireRole('HOTEL_ADMIN', 'MANAGER', 'SUPER_ADMIN'),
     handler: async (request, reply) => {
       const user = request.user as { hotelId: string }
       const hotel = await app.prisma.hotel.findUnique({
@@ -225,7 +224,6 @@ export async function reportsRoutes(app: FastifyInstance) {
 
   app.post('/daily/generate', {
     schema: { tags: ['Reports'], summary: 'Manually generate daily report for today' },
-    preHandler: requireRole('HOTEL_ADMIN', 'MANAGER', 'SUPER_ADMIN'),
     handler: async (request, reply) => {
       const report = await generateDailyReport(app, request.user.hotelId)
       return reply.send(report)
@@ -561,7 +559,6 @@ export async function buildAndMailDailyReport(
   // Vardiya planlamasi icin: "cuma aksamlari 20:00-22:00 HK yogun" gibi
   // cikarimlar bu veriden yapilir.
   app.get<{ Querystring: { days?: string } }>('/order-load', {
-    preHandler: requireRole('HOTEL_ADMIN', 'MANAGER', 'SUPER_ADMIN'),
     schema: { tags: ['Reports'], summary: 'Talep yogunlugu ve SLA ozeti' },
     handler: async (request, reply) => {
       const hotelId = (request.user as { hotelId: string }).hotelId

@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify'
-import { authenticate, requireRole, departmentScopeOf } from '../../common/guards/auth.guard'
+import { authenticate, requireRole, departmentScopeOf, MANAGERS } from '../../common/guards/auth.guard'
 import type { JwtPayload } from '../../common/guards/auth.guard'
 import { slaTimestampsFor } from './sla-stamps'
 import { createOrder } from './order.service'
@@ -91,6 +91,10 @@ const orderInclude = {
   handledBy: { select: { id: true, firstName: true, lastName: true } },
 } as const
 
+// Departman ve vardiya düzeni yönetimin işidir. Bu uçlar yalnızca panelde
+// gizliydi; şefler ve resepsiyon doğrudan istekle değiştirebiliyordu.
+const managersOnly = requireRole(...MANAGERS)
+
 export async function ordersRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
 
@@ -110,7 +114,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // POST /orders/departments — departman oluştur (manuel)
   app.post<{ Body: z.infer<typeof createDepartmentSchema> }>('/departments', {
-    preHandler: requireRole('SUPER_ADMIN', 'HOTEL_ADMIN', 'MANAGER'),
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Create a department' },
     handler: async (request, reply) => {
       const hotelId = request.user.hotelId
@@ -161,7 +165,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // PATCH /orders/departments/:id — departman güncelle
   app.patch<{ Params: { id: string }; Body: z.infer<typeof updateDepartmentSchema> }>('/departments/:id', {
-    preHandler: requireRole('SUPER_ADMIN', 'HOTEL_ADMIN', 'MANAGER'),
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Update a department' },
     handler: async (request, reply) => {
       const hotelId = request.user.hotelId
@@ -208,7 +212,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // DELETE /orders/departments/:id — departman sil
   app.delete<{ Params: { id: string } }>('/departments/:id', {
-    preHandler: requireRole('SUPER_ADMIN', 'HOTEL_ADMIN', 'MANAGER'),
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Delete a department' },
     handler: async (request, reply) => {
       const hotelId = request.user.hotelId
@@ -364,6 +368,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // DELETE /orders/:id — talebi sil
   app.delete<{ Params: { id: string } }>('/:id', {
+    preHandler: requireRole(...MANAGERS, 'ORDER_TAKER'),
     schema: { tags: ['Orders'], summary: 'Delete an order' },
     handler: async (request, reply) => {
       const hotelId = request.user.hotelId
@@ -406,6 +411,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // POST /orders/shifts
   app.post<{ Body: z.infer<typeof createShiftSchema> }>('/shifts', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Create a shift' },
     handler: async (request, reply) => {
       const body = createShiftSchema.parse(request.body)
@@ -431,6 +437,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // PATCH /orders/shifts/:id
   app.patch<{ Params: { id: string }; Body: z.infer<typeof updateShiftSchema> }>('/shifts/:id', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Update a shift' },
     handler: async (request, reply) => {
       const body = updateShiftSchema.parse(request.body)
@@ -454,6 +461,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // DELETE /orders/shifts/:id
   app.delete<{ Params: { id: string } }>('/shifts/:id', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Delete a shift' },
     handler: async (request, reply) => {
       const shift = await app.prisma.shift.findFirst({
@@ -515,6 +523,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // POST /orders/shift-assignments — çalışanı vardiyaya ata
   app.post<{ Body: z.infer<typeof assignShiftSchema> }>('/shift-assignments', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Assign a user to a shift' },
     handler: async (request, reply) => {
       const body = assignShiftSchema.parse(request.body)
@@ -555,6 +564,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // DELETE /orders/shift-assignments/:id — atamayı kaldır
   app.delete<{ Params: { id: string } }>('/shift-assignments/:id', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Remove a shift assignment' },
     handler: async (request, reply) => {
       const assignment = await app.prisma.shiftAssignment.findFirst({
@@ -568,6 +578,7 @@ export async function ordersRoutes(app: FastifyInstance) {
 
   // POST /orders/shift-assignments/copy-week — önceki haftayı yeni haftaya kopyala
   app.post<{ Body: z.infer<typeof copyWeekSchema> }>('/shift-assignments/copy-week', {
+    preHandler: managersOnly,
     schema: { tags: ['Orders'], summary: 'Copy a week of assignments' },
     handler: async (request, reply) => {
       const body = copyWeekSchema.parse(request.body)

@@ -123,6 +123,13 @@ model User {
   // Kaba kuvvet korumasi: art arda hatali denemelerde hesap kisa sure kilitlenir.
   failedLoginCount   Int       @default(0)
   lockedUntil        DateTime?
+  /// Bu andan önce verilmiş erişim jetonları geçersizdir (şifre değişti, hesap kapandı)
+  sessionsValidFrom  DateTime?
+  /// İki adımlı doğrulama anahtarı (şifreli). totpEnabledAt boşsa kurulum yarımdır.
+  totpSecret         String?
+  totpEnabledAt      DateTime?
+  totpLastStep       Int? // aynı kod ikinci kez kullanılamaz
+  totpRecovery       String[]  @default([]) // kullanılmamış yedek kodların özetleri
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
@@ -162,14 +169,16 @@ model RefreshToken {
   id            String    @id @default(uuid())
   userId        String
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  token         String    @unique
+  token         String    @unique // jetonun sha256 özeti; kendisi saklanmaz
   expiresAt     DateTime
   createdAt     DateTime  @default(now())
   revokedAt     DateTime?
+  rotatedAt     DateTime? // yenilenerek kapandı; tekrar gelirse çalınmış sayılır
   // Platform yoneticisi baska bir otelin paneline gectiginde secili otel.
   // Oturum yenilendiginde ayni otelde kalinsin diye burada tutulur.
   activeHotelId String?
 
+  @@index([userId])
   @@map("refresh_tokens")
 }
 
@@ -338,6 +347,7 @@ model Message {
   // taramasını önler.
   @@index([conversationId, createdAt])
   @@index([hotelId, createdAt])
+  @@index([createdAt])
   @@map("messages")
 }
 
@@ -484,6 +494,7 @@ model AuditLog {
   userAgent String?
   createdAt DateTime @default(now())
 
+  @@index([createdAt])
   @@map("audit_logs")
 }
 

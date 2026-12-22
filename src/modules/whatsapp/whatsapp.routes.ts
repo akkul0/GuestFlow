@@ -419,6 +419,9 @@ export async function whatsappRoutes(app: FastifyInstance) {
 
   // ── Meta Webhook (POST) - gelen mesajlar ──────────────────
   app.post('/webhook', {
+    // Bütün oteller aynı Meta sunucularından gelir; genel sınır (dakikada 100)
+    // yoğun saatte misafir mesajlarını geciktirirdi. İmza zaten doğrulanıyor.
+    config: { rateLimit: { max: 6000, timeWindow: 60_000 } },
     schema: { tags: ['WhatsApp'], summary: 'Receive Meta WhatsApp events' },
     handler: async (request, reply) => {
       // ── İMZA DOĞRULAMASI ─────────────────────────────────────

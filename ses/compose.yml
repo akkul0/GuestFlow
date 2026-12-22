@@ -19,6 +19,7 @@ services:
     # SIP ve ses (RTP) için ana makinenin ağı; Netgsm'e kendisi bağlanır (kayıt),
     # içeri port açmak gerekmez
     network_mode: host
+    security_opt: ["no-new-privileges:true"]
     environment:
       SANTRAL_SIP_SUNUCU: ${SANTRAL_SIP_SUNUCU:-}
       SANTRAL_SIP_PORT: ${SANTRAL_SIP_PORT:-5060}
@@ -38,6 +39,8 @@ services:
     profiles: [telefon]
     restart: unless-stopped
     network_mode: host
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     environment:
       VOICE_API_SECRET: ${VOICE_API_SECRET:-}
       SES_AJAN_KIMLIGI: ${SES_AJAN_KIMLIGI:-yerel-ses}

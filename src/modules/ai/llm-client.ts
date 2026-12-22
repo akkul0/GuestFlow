@@ -3,8 +3,10 @@ import Anthropic from '@anthropic-ai/sdk'
 /*
  * Yapay zekâ bağlantısı.
  *
- *   AI_PROVIDER=local      → Kendi sunucumuzdaki Ollama (misafir verisi yurt dışına çıkmaz)
- *   AI_PROVIDER=anthropic  → Claude API (varsayılan; anahtar gerekir)
+ *   AI_PROVIDER=local      → Varsayılan. Kendi sunucumuzdaki Ollama; misafir verisi yurt dışına çıkmaz
+ *   AI_PROVIDER=anthropic  → Claude API. DİKKAT: mesajlar yurt dışına gider; gizlilik
+ *                            politikası bunun olmadığını söylüyor, açmadan önce değişmeli.
+ *                            Ayar silinir ya da yanlış yazılırsa yerelde kalınır.
  *
  * Yerel ayarlar:
  *   LOCAL_LLM_URL         Ollama adresi (varsayılan http://ollama:11434)
@@ -49,7 +51,7 @@ export const DEFAULT_FAST_MODEL = 'claude-haiku-5-5'
 export const DEFAULT_LOCAL_MODEL = 'gemma4:26b-a4b-it-qat'
 
 export function aiProvider(): 'anthropic' | 'local' {
-  return (process.env.AI_PROVIDER ?? '').trim().toLowerCase() === 'local' ? 'local' : 'anthropic'
+  return (process.env.AI_PROVIDER ?? '').trim().toLowerCase() === 'anthropic' ? 'anthropic' : 'local'
 }
 
 export function createLlmClient(log?: Log): LlmClient {

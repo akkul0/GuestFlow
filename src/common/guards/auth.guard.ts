@@ -1,4 +1,4 @@
-import { FastifyRequest, FastifyReply } from 'fastify'
+import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 
 export interface JwtPayload {
   sub: string
@@ -6,7 +6,7 @@ export interface JwtPayload {
   role: string
   /** ORDER_TAKER icin zorunlu: sefin bagli oldugu departman */
   departmentId?: string | null
-  /** true: kullanici sifresini degistirmeden baska islem yapamaz (bkz. passwordChangeGate) */
+  /** true: kullanici sifresini degistirmeden baska islem yapamaz (bkz. sessionGate) */
   pwc?: boolean
   iat: number
   exp: number
@@ -36,6 +36,9 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
     })
   }
 }
+
+/** Otelin yönetim kadrosu. */
+export const MANAGERS = ['SUPER_ADMIN', 'HOTEL_ADMIN', 'MANAGER']
 
 export function requireRole(...roles: string[]) {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -116,20 +119,52 @@ export function departmentScopeOf(user: JwtPayload): string | null {
 }
 
 // ─────────────────────────────────────────────────────────────
-// İLK GİRİŞTE ŞİFRE DEĞİŞTİRME KAPISI
+// OTURUM KAPISI — her istekte, rotalardan önce
 //
-// Yönetici bir hesap açtığında ya da şifre sıfırladığında kullanıcının
-// token'ına `pwc: true` yazılır. Bu kapı, o durumdaki bir oturumla
-// şifre değiştirme / çıkış / kimlik bilgisi dışındaki HER isteği reddeder.
-// Kontrol yalnızca panelde olsaydı, doğrudan API'ye istek atan biri
-// ortak başlangıç şifresiyle her şeyi yapmaya devam edebilirdi.
+// Erişim jetonu 15 dakika geçerlidir ve kendi başına "hesap hâlâ açık mı"
+// sorusunu yanıtlamaz: işten çıkarılan, yetkisi düşürülen ya da şifresi
+// sıfırlanan biri süre dolana kadar misafir verisini görmeye devam ederdi.
+// Bu kapı jetonu veritabanındaki güncel durumla karşılaştırır.
 //
-// Uygulama genelinde onRequest kancası olarak çalışır; geçersiz ya da
-// eksik token'a karışmaz (onu rotanın kendi koruması reddeder).
+// Yönetici bir hesap açtığında ya da şifre sıfırladığında jetona `pwc: true`
+// yazılır; o oturum şifre değiştirme / çıkış / kimlik dışındaki her isteği
+// kapalı bulur.
+//
+// Geçersiz ya da eksik jetona karışmaz (onu rotanın kendi koruması reddeder).
 // ─────────────────────────────────────────────────────────────
 const PASSWORD_CHANGE_ALLOWED = ['/auth/change-password', '/auth/logout', '/auth/me']
 
-export async function passwordChangeGate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+interface SessionState {
+  isActive: boolean
+  role: string
+  departmentId: string | null
+  hotelId: string
+  sessionsValidFrom: Date | null
+  hotel: { isActive: boolean }
+}
+const STATE_TTL_MS = 10_000
+const states = new Map<string, { at: number; state: Promise<SessionState | null> }>()
+
+export function forgetSessionState(userId?: string): void {
+  if (userId) states.delete(userId)
+  else states.clear()
+}
+
+function sessionState(app: FastifyInstance, userId: string): Promise<SessionState | null> {
+  const hit = states.get(userId)
+  if (hit && Date.now() - hit.at < STATE_TTL_MS) return hit.state
+  if (states.size > 5000) states.clear()
+  const state = app.prisma.user.findUnique({
+    where: { id: userId },
+    select: { isActive: true, role: true, departmentId: true, hotelId: true, sessionsValidFrom: true, hotel: { select: { isActive: true } } },
+  })
+  const entry = { at: Date.now(), state }
+  states.set(userId, entry)
+  state.catch(() => states.delete(userId))
+  return state
+}
+
+export async function sessionGate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const header = request.headers.authorization
   if (!header?.startsWith('Bearer ')) return
 
@@ -139,8 +174,22 @@ export async function passwordChangeGate(request: FastifyRequest, reply: Fastify
   } catch {
     return
   }
-  if (!payload.pwc) return
 
+  const s = await sessionState(request.server, payload.sub)
+  const valid =
+    s &&
+    s.isActive &&
+    s.role === payload.role &&
+    (s.hotel.isActive || s.role === 'SUPER_ADMIN') &&
+    // Yalnızca platform yöneticisi kendi oteli dışında çalışabilir
+    (s.hotelId === payload.hotelId || s.role === 'SUPER_ADMIN') &&
+    (s.role !== 'ORDER_TAKER' || s.departmentId === (payload.departmentId ?? null)) &&
+    (!s.sessionsValidFrom || payload.iat * 1000 >= s.sessionsValidFrom.getTime())
+  if (!valid) {
+    return reply.status(401).send({ statusCode: 401, error: 'Unauthorized', message: 'Oturum geçersiz, yeniden giriş yapın' })
+  }
+
+  if (!payload.pwc) return
   const route = request.routeOptions?.url ?? request.url
   if (PASSWORD_CHANGE_ALLOWED.some((allowed) => route.endsWith(allowed))) return
 

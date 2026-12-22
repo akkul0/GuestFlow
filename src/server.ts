@@ -4,6 +4,7 @@ import { startCronJobs } from './config/cron'
 import { backfillLegacyEnv } from './config/legacy-env-backfill'
 import { encryptLegacySecrets } from './config/encrypt-legacy-secrets'
 import { assertEncryptionConfig } from './common/utils/secrets'
+import { flagKnownPasswords } from './config/known-passwords'
 import { logger } from './config/logger'
 
 const start = async () => {
@@ -28,6 +29,9 @@ const start = async () => {
 
     // Şifreleme devreye girmeden önce kaydedilmiş token'ları şifrele (bir kez).
     await encryptLegacySecrets(app)
+
+    // Arka planda: hesap sayısı arttıkça açılışı geciktirmesin
+    void flagKnownPasswords(app).catch((err) => logger.error({ err }, 'Örnek şifre denetimi başarısız'))
 
     const port = parseInt(process.env.PORT ?? '3000')
     const host = process.env.HOST ?? '0.0.0.0'

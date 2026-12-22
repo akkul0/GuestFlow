@@ -50,6 +50,8 @@ export function errorHandler(
     return reply.status(error.statusCode).send({
       statusCode: error.statusCode,
       error: error.name,
+      // Panelin ayırt etmesi gereken durumlar (ör. OTP_REQUIRED)
+      ...(expose && error.code ? { code: error.code } : {}),
       message: error.message,
     })
   }

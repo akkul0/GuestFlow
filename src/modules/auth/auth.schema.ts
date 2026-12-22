@@ -9,7 +9,7 @@ export const loginSchema = z.object({
 })
 
 export const refreshTokenSchema = z.object({
-  refreshToken: z.string().uuid(),
+  refreshToken: z.string().min(1),
 })
 
 export const changePasswordSchema = z.object({

@@ -1,7 +1,9 @@
 import { normalizePhone } from '../../common/utils/phone'
 import { Prisma } from '@prisma/client'
 import { FastifyInstance } from 'fastify'
-import { authenticate, requireGuestComms } from '../../common/guards/auth.guard'
+import { MANAGERS, requireGuestComms, requireRole } from '../../common/guards/auth.guard'
+import { audit } from '../../common/guards/tenant'
+import { erasePerson } from '../privacy/erase'
 import { createError } from '../../common/utils/errors'
 import { z } from 'zod'
 import { maybeSendWelcome } from './welcome.service'
@@ -452,28 +454,22 @@ export async function guestsRoutes(app: FastifyInstance) {
     },
   })
 
+  // Kalıcı silme: misafirle birlikte sohbetleri, medyası ve kapanmış
+  // taleplerindeki metinler de gider (bkz. privacy/erase.ts). Eskiden yalnızca
+  // kart siliniyor, bütün yazışma telefon numarasıyla birlikte duruyordu.
   app.delete<{ Params: { id: string } }>('/:id', {
-    schema: { tags: ['Guests'], summary: 'Delete a guest permanently' },
+    preHandler: requireRole(...MANAGERS),
+    schema: { tags: ['Guests'], summary: 'Delete a guest and their conversations permanently' },
     handler: async (request, reply) => {
       const hotelId = request.user.hotelId
       const guest = await app.prisma.guest.findFirst({
         where: { id: request.params.id, hotelId },
+        select: { id: true, phone: true, companions: { select: { phone: true } } },
       })
       if (!guest) throw createError(404, 'Guest not found')
-
-      // Misafire bağlı kayıtların guestId'sini boşalt (FK engelini kaldır).
-      await app.prisma.conversation.updateMany({
-        where: { guestId: guest.id },
-        data: { guestId: null },
-      })
-      await app.prisma.order.updateMany({
-        where: { guestId: guest.id },
-        data: { guestId: null },
-      })
-
-      // Misafiri tamamen sil (refakatçiler cascade ile gider).
-      await app.prisma.guest.delete({ where: { id: guest.id } })
-
+      const phones = [guest.phone, ...guest.companions.map((c) => c.phone)].filter((p): p is string => !!p)
+      const result = await erasePerson(app, hotelId, { guestIds: [guest.id], phones })
+      await audit(app, request, { hotelId, action: 'GUEST_ERASED', entity: 'Guest', entityId: guest.id, newValue: { ...result } })
       return reply.send({ message: 'Guest removed' })
     },
   })

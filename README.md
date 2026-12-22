@@ -13,6 +13,7 @@ Node 22 · TypeScript · Fastify 5 · Prisma 7 · PostgreSQL · Redis · yerel y
 | `src/modules/orders` | Talepler, vardiyalar, personel bildirimi, gecikme uyarısı |
 | `src/modules/pms` | Otel programı (PMS) bağlantıları ve eşitleme |
 | `src/modules/realtime` | Panele canlı güncelleme (SSE) |
+| `src/modules/privacy` | Saklama süresi, kişisel veri dökümü ve kalıcı silme |
 | `src/modules/voice` | Telefon görüşmesinden talep açma |
 | `ses` | Sesli asistan (ayrı imajlar) |
 
@@ -35,13 +36,23 @@ npm test                # TEST_DATABASE_URL ve TEST_REDIS_URL; veritabanındaki 
 | `MIGRATE_DATABASE_URL` | Şema değiştirme yetkili hesap (yoksa `DATABASE_URL`) |
 | `JWT_SECRET`, `ENCRYPTION_KEY` | Zorunlu, en az 32 karakter. `ENCRYPTION_KEY` kaybolursa kayıtlı bağlantılar açılamaz |
 | `META_APP_SECRET`, `WA_VERIFY_TOKEN` | WhatsApp bildirimlerinin doğrulanması |
-| `AI_PROVIDER=local`, `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL` | Yerel model |
+| `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL` | Yerel model (varsayılan). `AI_PROVIDER=anthropic` misafir mesajlarını yurt dışına gönderir; stayline.net gizlilik metni bunu kapsamaz |
 | `LOCAL_LLM_NUM_CTX` | Bağlam boyu (varsayılan 12288); sesli asistanla aynı olmalı |
 | `WHISPER_URL` | Sesli mesajları yazıya çeviren sunucu |
 | `VOICE_API_SECRET` | Sesli asistanın anahtarı |
 | `AI_DEBOUNCE_MS` | Art arda mesajları birleştirme süresi (varsayılan 1500) |
 | `GOOGLE_PLACES_API_KEY`, `OPENWEATHER_API_KEY` | İsteğe bağlı: çevre ve hava |
+| `RETENTION_MONTHS` | Kişisel verinin saklanma süresi, ay (varsayılan 12). stayline.net/privacy ile aynı olmalı |
+| `CORS_ORIGIN` | stayline.net dışında API'ye tarayıcıdan erişecek adresler (genelde boş) |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `ALERT_EMAIL` | Rapor ve alarm e-postaları |
+
+## Güvenlik ve kişisel veri
+
+- `./GuestFlow/araclar/guvenlik-kontrol.sh`: sunucunun ayarlarını, dosya izinlerini ve açık kapılarını denetler.
+- Saklama süreleri `src/modules/privacy/retention.ts` içinde; süresi dolan her gece kalıcı silinir.
+- Kişi bazında döküm ve silme: panel → Ayarlar → Kişisel veri başvurusu (`src/modules/privacy`).
+- İki adımlı doğrulama: panel → Profilim. Telefonunu ve yedek kodlarını kaybedenin şifresini yönetici sıfırlar.
+- Bu depo herkese açık: `.env`, yedek, misafir verisi ve log dosyası asla eklenmez.
 
 ## PMS bağlantısı
 

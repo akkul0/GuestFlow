@@ -1,8 +1,10 @@
 import { FastifyInstance } from 'fastify'
 import bcrypt from 'bcryptjs'
-import { randomUUID } from 'crypto'
+import { randomBytes } from 'crypto'
 import { createError } from '../../common/utils/errors'
-import { assertPasswordStrength } from '../../common/guards/tenant'
+import { assertPasswordStrength, revokeSessions } from '../../common/guards/tenant'
+import { decryptSecret, encryptSecret } from '../../common/utils/secrets'
+import { hashRecovery, newRecoveryCodes, newTotpSecret, sha256, verifyTotp } from './totp'
 import { normalizeSlug } from '../../common/utils/slug'
 import { ChangePasswordBody } from './auth.schema'
 
@@ -15,6 +17,10 @@ const ACCESS_TOKEN_TTL_SECONDS = 15 * 60
 // istekleri tek sunucudan ilettiği için IP sınırı tek başına yetmez.
 const MAX_FAILED_LOGINS = 5
 const LOCK_MINUTES = 15
+const REUSE_GRACE_MS = 60_000
+
+/** İki adımlı doğrulamayı kapatan alanlar (yönetici şifre sıfırladığında da kullanılır). */
+export const TWO_FACTOR_OFF = { totpSecret: null, totpEnabledAt: null, totpLastStep: null, totpRecovery: [] as string[] }
 
 // Bütün giriş hatalarında AYNI mesaj: dışarıdan biri "bu kullanıcı var mı",
 // "bu hesap kilitli mi", "bu otel var mı" sorularının cevabını öğrenemez.
@@ -32,6 +38,8 @@ export interface LoginInput {
   hotelId?: string
   /** Yeni: giriş adresindeki otel kısa adı (admin.stayline.net/<kısa-ad>) */
   hotelSlug?: string
+  /** İki adımlı doğrulama açıksa: uygulamadaki 6 hane ya da yedek kod */
+  otp?: string
 }
 
 type UserWithHotel = {
@@ -49,6 +57,10 @@ type UserWithHotel = {
   mustChangePassword: boolean
   failedLoginCount: number
   lockedUntil: Date | null
+  totpSecret: string | null
+  totpEnabledAt: Date | null
+  totpLastStep: number | null
+  totpRecovery: string[]
   hotel: { id: string; name: string; slug: string; isActive: boolean }
 }
 
@@ -74,7 +86,7 @@ export class AuthService {
       include: userWithHotel,
     })) as UserWithHotel | null
 
-    return this.completeLogin(user, input.password)
+    return this.completeLogin(user, input.password, input.otp)
   }
 
   // ── Platform girişi (admin.stayline.net) ────────────────────
@@ -82,7 +94,7 @@ export class AuthService {
   // yalnızca otel içinde benzersiz olduğu için burada SUPER_ADMIN'ler
   // arasında arıyoruz; iki SUPER_ADMIN aynı e-postaya sahipse giriş
   // reddedilir (hotels.routes bunun oluşmasını da engeller).
-  async platformLogin(email: string, password: string) {
+  async platformLogin(email: string, password: string, otp?: string) {
     const candidates = (await this.app.prisma.user.findMany({
       where: {
         role: 'SUPER_ADMIN',
@@ -97,7 +109,7 @@ export class AuthService {
       this.app.log.error('Platform girişi: aynı e-postaya sahip birden fazla SUPER_ADMIN var — giriş reddedildi')
       return this.failGeneric(password)
     }
-    return this.completeLogin(candidates[0] ?? null, password)
+    return this.completeLogin(candidates[0] ?? null, password, otp)
   }
 
   // ── Oteller arası geçiş (yalnızca SUPER_ADMIN) ──────────────
@@ -124,13 +136,23 @@ export class AuthService {
   // ── Oturum yenileme ─────────────────────────────────────────
   async refreshToken(token: string) {
     const stored = await this.app.prisma.refreshToken.findUnique({
-      where: { token },
+      where: { token: sha256(token) },
       include: { user: { include: userWithHotel } },
     })
+    const invalid = () => createError(401, 'Invalid or expired refresh token')
 
-    if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
-      throw createError(401, 'Invalid or expired refresh token')
+    // Her yenilemede jeton değişir. Çoktan değişmiş bir jeton yeniden gelirse
+    // iki kişide birden var demektir: biri çalmış. Hangisi olduğu bilinemez,
+    // hesabın bütün oturumları kapanır. (İlk bir dakika sayılmaz: panel aynı
+    // anda iki istek atmış ya da cevabı alamamış olabilir.)
+    if (stored?.rotatedAt && Date.now() - stored.rotatedAt.getTime() > REUSE_GRACE_MS) {
+      await revokeSessions(this.app, stored.userId)
+      this.app.log.warn({ userId: stored.userId }, 'Kullanılmış yenileme jetonu tekrar geldi — hesabın bütün oturumları kapatıldı')
+      await this.app.prisma.auditLog
+        .create({ data: { hotelId: stored.user.hotelId, userId: stored.userId, action: 'SESSION_REUSE_DETECTED', entity: 'User', entityId: stored.userId } })
+        .catch(() => undefined)
     }
+    if (!stored || stored.revokedAt || stored.expiresAt < new Date()) throw invalid()
     const user = stored.user as unknown as UserWithHotel
 
     // Eskiden pasife alınan kullanıcı ya da kapatılan otel, elindeki
@@ -141,10 +163,12 @@ export class AuthService {
     }
 
     // Rotate refresh token (security best practice)
-    await this.app.prisma.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
+    const now = new Date()
+    const { count } = await this.app.prisma.refreshToken.updateMany({
+      where: { id: stored.id, revokedAt: null },
+      data: { revokedAt: now, rotatedAt: now },
     })
+    if (!count) throw invalid() // aynı anda gelen iki istekten yalnızca biri kazanır
 
     // Platform yöneticisi başka bir oteldeyse orada kalsın; o otel silinmişse
     // ya da kişi artık SUPER_ADMIN değilse kendi oteline döner.
@@ -187,6 +211,7 @@ export class AuthService {
         departmentId: true,
         hotelId: true,
         mustChangePassword: true,
+        totpEnabledAt: true,
         department: { select: { id: true, name: true, key: true, guestAccess: true } },
       },
     })
@@ -202,11 +227,12 @@ export class AuthService {
     //  - departmentName: sef hangi departmanin basinda
     //  - guestAccess: sohbet/misafir/yorum bolumlerini gorebilir mi
     const isOrderTaker = user.role === 'ORDER_TAKER'
-    const { hotelId: homeHotelId, ...rest } = user
+    const { hotelId: homeHotelId, totpEnabledAt, ...rest } = user
     return {
       ...rest,
       hotel,
       homeHotelId,
+      twoFactorEnabled: totpEnabledAt !== null,
       isPlatformAdmin: user.role === 'SUPER_ADMIN',
       // true: platform yöneticisi kendi kayıtlı oteli dışında bir oteldeyken panel
       // "X otelinin panelindesiniz" şeridini gösterir
@@ -275,7 +301,7 @@ export class AuthService {
     const isValid = await bcrypt.compare(currentPassword, user.passwordHash)
     if (!isValid) throw createError(400, 'Current password is incorrect')
 
-    assertPasswordStrength(newPassword)
+    assertPasswordStrength(newPassword, [user.username, user.firstName, user.lastName])
     if (newPassword === currentPassword) {
       throw createError(400, 'Yeni şifre mevcut şifreyle aynı olamaz')
     }
@@ -287,7 +313,65 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash, mustChangePassword: false, failedLoginCount: 0, lockedUntil: null },
     })
-    await this.logout(userId) // Force re-login after password change
+    await revokeSessions(this.app, userId) // diğer cihazlar dahil yeniden giriş
+  }
+
+  // ── İki adımlı doğrulama ────────────────────────────────────
+
+  /** Anahtar üretir; kullanıcı uygulamasındaki kodu girene kadar devreye girmez. */
+  async setupTwoFactor(userId: string, currentPassword: string) {
+    const user = await this.requirePassword(userId, currentPassword)
+    if (user.totpEnabledAt) throw createError(409, 'İki adımlı doğrulama zaten açık')
+    const secret = newTotpSecret()
+    await this.app.prisma.user.update({ where: { id: userId }, data: { totpSecret: encryptSecret(secret), totpLastStep: null } })
+    const label = encodeURIComponent(`StayLine:${user.role === 'SUPER_ADMIN' ? user.email : user.username}`)
+    return { secret, otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=StayLine` }
+  }
+
+  async enableTwoFactor(userId: string, code: string) {
+    const user = await this.app.prisma.user.findUniqueOrThrow({ where: { id: userId } })
+    if (user.totpEnabledAt) throw createError(409, 'İki adımlı doğrulama zaten açık')
+    const step = user.totpSecret ? verifyTotp(decryptSecret(user.totpSecret), code, null) : null
+    if (step === null) throw createError(400, 'Kod yanlış. Uygulamadaki güncel kodu girin.')
+    const recoveryCodes = newRecoveryCodes()
+    await this.app.prisma.user.update({
+      where: { id: userId },
+      data: { totpEnabledAt: new Date(), totpLastStep: step, totpRecovery: recoveryCodes.map(hashRecovery) },
+    })
+    return { recoveryCodes }
+  }
+
+  async disableTwoFactor(userId: string, currentPassword: string, code: string) {
+    const user = await this.requirePassword(userId, currentPassword)
+    if (!user.totpEnabledAt) return
+    if (!(await this.consumeSecondFactor(user, code))) throw createError(400, 'Kod yanlış')
+    await this.app.prisma.user.update({ where: { id: userId }, data: TWO_FACTOR_OFF })
+  }
+
+  private async requirePassword(userId: string, password: string) {
+    const user = await this.app.prisma.user.findUnique({ where: { id: userId } })
+    if (!user) throw createError(404, 'User not found')
+    if (!(await bcrypt.compare(password, user.passwordHash))) throw createError(400, 'Mevcut şifre hatalı')
+    return user
+  }
+
+  /** Kodu doğrular ve kullanılmış sayar; aynı kod ya da yedek kod ikinci kez geçmez. */
+  private async consumeSecondFactor(user: { id: string; totpSecret: string | null; totpLastStep: number | null; totpRecovery: string[] }, code: string) {
+    const step = user.totpSecret ? verifyTotp(decryptSecret(user.totpSecret), code, user.totpLastStep) : null
+    if (step !== null) {
+      const { count } = await this.app.prisma.user.updateMany({
+        where: { id: user.id, OR: [{ totpLastStep: null }, { totpLastStep: { lt: step } }] },
+        data: { totpLastStep: step },
+      })
+      return count === 1
+    }
+    const hash = hashRecovery(code)
+    if (!user.totpRecovery.includes(hash)) return false
+    const { count } = await this.app.prisma.user.updateMany({
+      where: { id: user.id, totpRecovery: { has: hash } },
+      data: { totpRecovery: user.totpRecovery.filter((h) => h !== hash) },
+    })
+    return count === 1
   }
 
   // ── Yardımcılar ─────────────────────────────────────────────
@@ -310,7 +394,7 @@ export class AuthService {
     throw createError(401, GENERIC_LOGIN_ERROR)
   }
 
-  private async completeLogin(user: UserWithHotel | null, password: string) {
+  private async completeLogin(user: UserWithHotel | null, password: string, otp?: string) {
     if (!user) return this.failGeneric(password)
 
     if (user.lockedUntil && user.lockedUntil > new Date()) {
@@ -321,6 +405,16 @@ export class AuthService {
     if (!isValid) {
       await this.registerFailedLogin(user.id)
       throw createError(401, GENERIC_LOGIN_ERROR)
+    }
+
+    // Şifre doğru; iki adımlı doğrulama açıksa kod da gerekir. Yanlış kod da
+    // hatalı deneme sayılır, yoksa 6 hane denene denene bulunurdu.
+    if (user.totpEnabledAt) {
+      if (!otp?.trim()) throw Object.assign(createError(401, 'Doğrulama kodunu girin'), { code: 'OTP_REQUIRED' })
+      if (!(await this.consumeSecondFactor(user, otp))) {
+        await this.registerFailedLogin(user.id)
+        throw Object.assign(createError(401, 'Doğrulama kodu yanlış ya da süresi geçti'), { code: 'OTP_INVALID' })
+      }
     }
 
     // Platform yöneticisi, kayıtlı oteli kapalı olsa da girebilmeli
@@ -372,13 +466,13 @@ export class AuthService {
       ...(user.mustChangePassword ? { pwc: true } : {}),
     })
 
-    const refreshToken = randomUUID()
+    const refreshToken = randomBytes(32).toString('base64url')
     const expiresAt = new Date()
     expiresAt.setDate(expiresAt.getDate() + REFRESH_TOKEN_TTL_DAYS)
     await this.app.prisma.refreshToken.create({
       data: {
         userId: user.id,
-        token: refreshToken,
+        token: sha256(refreshToken),
         expiresAt,
         activeHotelId: inHomeHotel ? null : activeHotelId,
       },

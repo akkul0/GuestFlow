@@ -16,6 +16,8 @@ import {
 import { assertValidSlug } from '../../common/utils/slug'
 import { detectImageMime, logoUrlFor, MAX_LOGO_BYTES } from '../../common/utils/logo'
 import { provisionHotelDefaults } from './hotel-defaults'
+import { TWO_FACTOR_OFF } from '../auth/auth.service'
+import { forgetSessionState } from '../../common/guards/auth.guard'
 import bcrypt from 'bcryptjs'
 
 // Telefonu standart hale getir: boşluk/tire/parantez temizle, Türkiye için +90 ekle.
@@ -283,6 +285,7 @@ export async function hotelsRoutes(app: FastifyInstance) {
           where: { revokedAt: null, user: { hotelId: current.id, role: { not: 'SUPER_ADMIN' } } },
           data: { revokedAt: new Date() },
         })
+        forgetSessionState()
       }
 
       await audit(app, request, {
@@ -543,13 +546,13 @@ export async function hotelsRoutes(app: FastifyInstance) {
         where: { hotelId: request.params.id },
         select: {
           id: true, username: true, email: true, firstName: true, lastName: true,
-          role: true, language: true, isActive: true, lastLoginAt: true, createdAt: true,
+          role: true, language: true, isActive: true, lastLoginAt: true, createdAt: true, totpEnabledAt: true,
           whatsappPhone: true, departmentId: true,
           department: { select: { id: true, name: true } },
         },
         orderBy: { createdAt: 'asc' },
       })
-      return reply.send({ items: users })
+      return reply.send({ items: users.map(({ totpEnabledAt, ...u }) => ({ ...u, twoFactorEnabled: totpEnabledAt !== null })) })
     },
   })
 
@@ -564,7 +567,7 @@ export async function hotelsRoutes(app: FastifyInstance) {
       const hotelId = request.params.id
       assertSameHotel(request.user, hotelId)
       assertCanAssignRole(request.user, request.body.role)
-      assertPasswordStrength(request.body.password)
+      assertPasswordStrength(request.body.password, [request.body.username, request.body.firstName, request.body.lastName])
 
       // Departman şefi mutlaka bir departmana bağlı olmalı — aksi hâlde
       // hiçbir talep göremez ve vardiyaya anlamlı şekilde eklenemez.
@@ -686,6 +689,7 @@ export async function hotelsRoutes(app: FastifyInstance) {
       }
 
       if (touchesAuthority) {
+        forgetSessionState(target.id) // eski yetkili jeton hemen geçersiz
         await audit(app, request, {
           hotelId, action: 'USER_AUTHORITY_CHANGED', entity: 'User', entityId: target.id,
           oldValue: { role: target.role, isActive: target.isActive, departmentId: target.departmentId },
@@ -730,14 +734,15 @@ export async function hotelsRoutes(app: FastifyInstance) {
         throw createError(400, 'Kendi şifreniz için şifre değiştirme ekranını kullanın')
       }
       assertCanManageUser(request.user, target.role)
-      assertPasswordStrength(request.body.newPassword)
+      assertPasswordStrength(request.body.newPassword, [target.username])
 
       const saltRounds = parseInt(process.env.BCRYPT_SALT_ROUNDS ?? '12')
       const passwordHash = await bcrypt.hash(request.body.newPassword, saltRounds)
       await app.prisma.user.update({
         where: { id: target.id },
         // Sıfırlanan şifreyi yönetici biliyor: kullanıcı ilk girişte kendi şifresini koyar
-        data: { passwordHash, mustChangePassword: true, failedLoginCount: 0, lockedUntil: null },
+        // Telefonunu kaybeden de böyle girer: iki adımlı doğrulama kapanır
+        data: { passwordHash, mustChangePassword: true, failedLoginCount: 0, lockedUntil: null, ...TWO_FACTOR_OFF },
       })
 
       // Eski oturumlar kapatılır: şifre sızdıysa elindeki oturum da ölür.
@@ -780,6 +785,7 @@ export async function hotelsRoutes(app: FastifyInstance) {
       })
 
       await app.prisma.user.delete({ where: { id: user.id } })
+      forgetSessionState(user.id)
 
       await audit(app, request, {
         hotelId, action: 'USER_DELETED', entity: 'User', entityId: user.id,

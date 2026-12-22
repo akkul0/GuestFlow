@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyRequest } from 'fastify'
 import { createError } from '../utils/errors'
+import { forgetSessionState } from './auth.guard'
 
 // ─────────────────────────────────────────────────────────────
 // KİRACI İZOLASYONU + ROL HİYERARŞİSİ
@@ -128,14 +129,29 @@ export async function audit(
 }
 
 /** Yönetici tarafından belirlenen şifreler için asgari kural. */
-export function assertPasswordStrength(password: unknown): void {
+export function assertPasswordStrength(password: unknown, identity: (string | null | undefined)[] = []): void {
   if (typeof password !== 'string' || password.length < 10) {
     throw createError(400, 'Şifre en az 10 karakter olmalı')
   }
+  // bcrypt 72 bayttan sonrasını yok sayar
+  if (Buffer.byteLength(password) > 72) throw createError(400, 'Şifre çok uzun')
+  // İlk denenecek şifreler: tek karakterin tekrarı, sıralı diziler, bilinen
+  // kelimenin sonuna rakam eklenmiş hâli, kullanıcının kendi adı.
+  const plain = password.toLocaleLowerCase('tr').replace(/ı/g, 'i').replace(/ş/g, 's')
+  const core = plain.replace(/[^a-zğüöç]/g, '')
+  const guessable =
+    new Set(plain).size < 5 ||
+    /^(0?123456789\d*|9876543210?|qwertyuiop.*|1q2w3e4r.*)$/.test(plain) ||
+    /^(password|passw|parola|sifre|sifrem|stayline|admin|yonetici|otel|hotel|resepsiyon|qwerty|qwe|asd|iloveyou|welcome|merhaba)?$/.test(core) ||
+    identity.some((v) => v && v.length > 3 && plain.includes(v.toLowerCase()))
+  if (guessable) throw createError(400, 'Bu şifre kolay tahmin edilir. Birkaç kelimeyi yan yana yazmayı deneyin.')
 }
 
-/** Kullanıcının tüm refresh token'larını iptal eder (oturumları kapatır). */
+/** Kullanıcının bütün oturumlarını hemen kapatır. */
 export async function revokeSessions(app: FastifyInstance, userId: string): Promise<void> {
+  // Saniyeye yuvarlanır: jetonun veriliş anı (iat) saniye hassasiyetinde
+  await app.prisma.user.updateMany({ where: { id: userId }, data: { sessionsValidFrom: new Date(Math.floor(Date.now() / 1000) * 1000) } })
+  forgetSessionState(userId)
   await app.prisma.refreshToken.updateMany({
     where: { userId, revokedAt: null },
     data: { revokedAt: new Date() },

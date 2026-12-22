@@ -212,9 +212,10 @@ export class AiService {
   /** Ses/video içindeki konuşmayı metne çevirir (kendi Whisper sunucumuz ya da Groq). */
   async transcribe(data: Buffer, mimeType: string): Promise<string | null> {
     const local = (process.env.WHISPER_URL ?? '').trim().replace(/\/+$/, '')
-    const groqKey = process.env.GROQ_API_KEY
+    // Ses kaydı yalnızca açıkça istenirse dışarı gider (eski bir anahtar .env'de kaldı diye değil)
+    const groqKey = process.env.STT_PROVIDER === 'groq' ? process.env.GROQ_API_KEY : undefined
     if (!local && !groqKey) {
-      this.app.log.warn('WHISPER_URL ya da GROQ_API_KEY tanımlı değil; ses metne çevrilmedi')
+      this.app.log.warn('WHISPER_URL tanımlı değil; ses metne çevrilmedi')
       return null
     }
     try {

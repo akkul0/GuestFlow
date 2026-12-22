@@ -12,6 +12,15 @@ import { RefreshTokenBody, ChangePasswordBody } from './auth.schema'
 const LOGIN_RATE_LIMIT = { max: 30, timeWindow: 60_000 }
 const PLATFORM_LOGIN_RATE_LIMIT = { max: 10, timeWindow: 60_000 }
 
+// Mevcut şifreyi soran uçlar: açık kalmış bir oturumdan şifre denenemesin
+const PASSWORD_CHECK_RATE_LIMIT = { max: 10, timeWindow: 15 * 60_000 }
+
+const objectBody = (fields: Record<string, number>) => ({
+  type: 'object',
+  required: Object.keys(fields),
+  properties: Object.fromEntries(Object.entries(fields).map(([k, maxLength]) => [k, { type: 'string', minLength: 1, maxLength }])),
+})
+
 export async function authRoutes(app: FastifyInstance) {
   const authService = new AuthService(app)
 
@@ -28,6 +37,7 @@ export async function authRoutes(app: FastifyInstance) {
         properties: {
           username: { type: 'string', minLength: 1, maxLength: 200 },
           password: { type: 'string', minLength: 1, maxLength: 200 },
+          otp: { type: 'string', maxLength: 20 },
           hotelId: { type: 'string' },
           hotelSlug: { type: 'string', maxLength: 60 },
         },
@@ -40,7 +50,7 @@ export async function authRoutes(app: FastifyInstance) {
   })
 
   // POST /auth/platform-login — platform yöneticisi girişi (admin.stayline.net)
-  app.post<{ Body: { email: string; password: string } }>('/platform-login', {
+  app.post<{ Body: { email: string; password: string; otp?: string } }>('/platform-login', {
     config: { rateLimit: PLATFORM_LOGIN_RATE_LIMIT },
     schema: {
       tags: ['Auth'],
@@ -51,11 +61,12 @@ export async function authRoutes(app: FastifyInstance) {
         properties: {
           email: { type: 'string', minLength: 3, maxLength: 200 },
           password: { type: 'string', minLength: 1, maxLength: 200 },
+          otp: { type: 'string', maxLength: 20 },
         },
       },
     },
     handler: async (request, reply) => {
-      const result = await authService.platformLogin(request.body.email, request.body.password)
+      const result = await authService.platformLogin(request.body.email, request.body.password, request.body.otp)
       return reply.send(result)
     },
   })
@@ -94,7 +105,7 @@ export async function authRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['refreshToken'],
         properties: {
-          refreshToken: { type: 'string' },
+          refreshToken: { type: 'string', minLength: 1, maxLength: 200 },
         },
       },
     },
@@ -144,7 +155,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   // PATCH /auth/email — kendi e-postanı değiştir (mevcut şifreyle)
   app.patch<{ Body: { email: string; currentPassword: string } }>('/email', {
-    config: { rateLimit: { max: 10, timeWindow: 60_000 } },
+    config: { rateLimit: PASSWORD_CHECK_RATE_LIMIT },
     schema: {
       tags: ['Auth'],
       summary: 'Change own e-mail (requires current password)',
@@ -171,7 +182,38 @@ export async function authRoutes(app: FastifyInstance) {
     },
   })
 
+  // ── İki adımlı doğrulama (herkes kendi hesabı için) ─────────
+  app.post<{ Body: { currentPassword: string } }>('/2fa/setup', {
+    config: { rateLimit: PASSWORD_CHECK_RATE_LIMIT },
+    schema: { tags: ['Auth'], summary: 'Start two-factor setup', body: objectBody({ currentPassword: 200 }) },
+    preHandler: authenticate,
+    handler: async (request, reply) => reply.header('Cache-Control', 'no-store').send(await authService.setupTwoFactor(request.user.sub, request.body.currentPassword)),
+  })
+
+  app.post<{ Body: { code: string } }>('/2fa/enable', {
+    config: { rateLimit: PASSWORD_CHECK_RATE_LIMIT },
+    schema: { tags: ['Auth'], summary: 'Confirm the code and turn two-factor on', body: objectBody({ code: 20 }) },
+    preHandler: authenticate,
+    handler: async (request, reply) => {
+      const result = await authService.enableTwoFactor(request.user.sub, request.body.code)
+      await audit(app, request, { hotelId: request.user.hotelId, action: 'USER_2FA_ENABLED', entity: 'User', entityId: request.user.sub })
+      return reply.header('Cache-Control', 'no-store').send(result)
+    },
+  })
+
+  app.post<{ Body: { currentPassword: string; code: string } }>('/2fa/disable', {
+    config: { rateLimit: PASSWORD_CHECK_RATE_LIMIT },
+    schema: { tags: ['Auth'], summary: 'Turn two-factor off', body: objectBody({ currentPassword: 200, code: 20 }) },
+    preHandler: authenticate,
+    handler: async (request, reply) => {
+      await authService.disableTwoFactor(request.user.sub, request.body.currentPassword, request.body.code)
+      await audit(app, request, { hotelId: request.user.hotelId, action: 'USER_2FA_DISABLED', entity: 'User', entityId: request.user.sub })
+      return reply.send({ enabled: false })
+    },
+  })
+
   app.patch<{ Body: ChangePasswordBody }>('/change-password', {
+    config: { rateLimit: PASSWORD_CHECK_RATE_LIMIT },
     schema: {
       tags: ['Auth'],
       summary: 'Change current user password',

@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify'
-import { authenticate, departmentScopeOf } from '../../common/guards/auth.guard'
+import { authenticate, departmentScopeOf, requireGuestComms } from '../../common/guards/auth.guard'
 import dayjs from 'dayjs'
 import { occupiedRooms } from '../reports/reports.routes'
 
@@ -33,7 +33,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
           getFailureReasons(app, hotelId, from.toDate(), to.toDate()),
           getUnmatchedCount(app, hotelId),
           getDepartmentBreakdown(app, hotelId),
-          getRecentOrders(app, hotelId),
+          getRecentOrders(app, hotelId, departmentScopeOf(request.user)),
           app.prisma.order.count({ where: { hotelId, isRequest: true, deletedAt: null, status: { in: ['OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS'] } } }),
           app.prisma.order.count({ where: { hotelId, isComplaint: true, createdAt: { gte: todayStart } } }),
           getOpenOrders(app, hotelId, departmentScopeOf(request.user)),
@@ -58,6 +58,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
 
   // GET /dashboard/phone-coverage
   app.get('/phone-coverage', {
+    preHandler: requireGuestComms, // misafir adı ve telefonu döner
     schema: { tags: ['Dashboard'], summary: 'Room phone coverage details' },
     handler: async (request, reply) => {
       const guests = await app.prisma.guest.findMany({
@@ -194,9 +195,9 @@ async function getDepartmentBreakdown(app: FastifyInstance, hotelId: string) {
 }
 
 // Son talepler (salt okunur): en son 8 talep/şikayet
-async function getRecentOrders(app: FastifyInstance, hotelId: string) {
+async function getRecentOrders(app: FastifyInstance, hotelId: string, scope: string | null) {
   const orders = await app.prisma.order.findMany({
-    where: { hotelId, deletedAt: null },
+    where: { hotelId, deletedAt: null, ...(scope && { departmentId: scope }) },
     orderBy: { createdAt: 'desc' },
     take: 8,
     select: {

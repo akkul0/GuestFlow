@@ -16,8 +16,8 @@ export async function aiRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['text', 'targetLanguage'],
         properties: {
-          text: { type: 'string' },
-          targetLanguage: { type: 'string' },
+          text: { type: 'string', maxLength: 5000 },
+          targetLanguage: { type: 'string', maxLength: 40 },
         },
       },
     },
@@ -37,7 +37,7 @@ export async function aiRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['text'],
         properties: {
-          text: { type: 'string' },
+          text: { type: 'string', maxLength: 5000 },
         },
       },
     },

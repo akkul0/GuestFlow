@@ -1,4 +1,5 @@
 import { CronJob } from 'cron'
+import { runRetention } from '../modules/privacy/retention'
 import { FastifyInstance } from 'fastify'
 import {
   generateDailyReport,
@@ -230,19 +231,11 @@ export function startCronJobs(app: FastifyInstance) {
     'Europe/Istanbul',
   )
 
-  // 02:00 — süresi dolmuş refresh token temizliği (mevcut davranış)
-  const cleanupJob = new CronJob(
-    '0 2 * * *',
-    async () => {
-      const deleted = await app.prisma.refreshToken.deleteMany({
-        where: { expiresAt: { lt: new Date() } },
-      })
-      logger.info({ count: deleted.count }, 'Expired refresh tokens cleaned up')
-    },
-    null,
-    true,
-    'Europe/Istanbul',
-  )
+  // 02:00 — saklama süresi dolan kişisel veriler ve biten oturumlar silinir.
+  // Bilgisayar gece kapalı olabileceği için açılıştan 5 dakika sonra da çalışır.
+  const retention = () => runRetention(app).catch((err) => logger.error({ err }, 'Saklama süresi temizliği başarısız'))
+  const cleanupJob = new CronJob('0 2 * * *', () => void retention(), null, true, 'Europe/Istanbul')
+  setTimeout(retention, 5 * 60_000).unref()
 
   logger.info(
     'Cron jobs started: reviewMorning(09:00), reviewAfternoon(15:30), reviewNight(23:30+mail), voicePoll(2dk), sla(5dk), bakım+PMS(1dk), dailyReport(23:55), cleanup(02:00)',

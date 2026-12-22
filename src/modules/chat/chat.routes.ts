@@ -3,6 +3,20 @@ import { ChatService } from './chat.service'
 import { listConversationsSchema, sendMessageSchema, updateConversationSchema } from './chat.schema'
 import { authenticate, requireGuestComms } from '../../common/guards/auth.guard'
 
+// Dosyayı misafir gönderir ve türünü de o belirler. HTML ya da SVG olarak
+// panelin adresinden açılsaydı içindeki kod personelin oturumuyla çalışırdı;
+// yalnızca zararsız türler tarayıcıda açılır, gerisi indirilir.
+const INLINE_MEDIA = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|3gpp|webm|quicktime)|audio\/[a-z0-9.+-]+|application\/pdf)$/
+const MEDIA_EXT: Record<string, string> = {
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'text/plain': 'txt',
+}
+
 export async function chatRoutes(app: FastifyInstance) {
   const chatService = new ChatService(app)
 
@@ -200,8 +214,16 @@ export async function chatRoutes(app: FastifyInstance) {
     handler: async (request, reply) => {
       const media = await chatService.getMessageMedia(request.user.hotelId, request.params.id)
       if (!media) return reply.status(404).send({ message: 'Medya bulunamadı' })
-      reply.header('Cache-Control', 'private, max-age=3600')
-      return reply.type(media.contentType).send(media.buffer)
+      const type = media.contentType.split(';')[0].trim().toLowerCase()
+      const inline = INLINE_MEDIA.test(type)
+      return reply
+        .headers({
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Disposition': inline ? 'inline' : `attachment; filename="dosya.${MEDIA_EXT[type] ?? 'bin'}"`,
+        })
+        .type(inline ? type : 'application/octet-stream')
+        .send(media.buffer)
     },
   })
 

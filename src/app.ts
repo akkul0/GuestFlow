@@ -31,7 +31,8 @@ import { pmsRoutes } from './modules/pms/pms.routes'
 import { realtimeRoutes } from './modules/realtime/events'
 import { InboundPipeline } from './modules/chat/inbound'
 import { AiService } from './modules/ai/ai.service'
-import { passwordChangeGate } from './common/guards/auth.guard'
+import { privacyRoutes } from './modules/privacy/privacy.routes'
+import { sessionGate } from './common/guards/auth.guard'
 import { version } from '../package.json'
 
 declare module 'fastify' {
@@ -66,11 +67,23 @@ export async function buildApp() {
   })
 
   // ── Plugins ──────────────────────────────────
-  await app.register(helmet, { contentSecurityPolicy: false })
+  const production = process.env.NODE_ENV === 'production'
+  // API sayfa sunmaz: yanlışlıkla HTML dönse bile tarayıcı hiçbir şey çalıştırmaz.
+  // (Geliştirmede /docs sayfası için kapalı.)
+  await app.register(helmet, {
+    contentSecurityPolicy: production ? { useDefaults: false, directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } : false,
+    crossOriginResourcePolicy: { policy: 'same-site' },
+  })
 
   await app.register(cors, {
-    origin: process.env.CORS_ORIGIN?.split(',') ?? ['http://localhost:5173'],
-    credentials: true,
+    // Tarayıcıdan doğrudan yalnızca tanıtım sitesi gelir (demo randevusu); panel
+    // kendi sunucusu üzerinden konuşur. Çerez kullanılmadığı için credentials kapalı.
+    origin: [
+      'https://stayline.net',
+      'https://www.stayline.net',
+      ...(process.env.CORS_ORIGIN?.split(',').map((o) => o.trim()).filter((o) => o && o !== '*') ?? []),
+      ...(production ? [] : [/^http:\/\/(localhost|127\.0\.0\.1):\d+$/]),
+    ],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   })
 
@@ -104,8 +117,8 @@ export async function buildApp() {
   })
 
   // İlk girişte şifre değiştirmesi gereken oturumlar başka hiçbir uca erişemez
-  // (bkz. auth.guard.ts → passwordChangeGate). Bütün rotalardan önce eklenir.
-  app.addHook('onRequest', passwordChangeGate)
+  // (bkz. auth.guard.ts → sessionGate). Bütün rotalardan önce eklenir.
+  app.addHook('onRequest', sessionGate)
 
   await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } }) // 25MB
   await app.register(formbody)
@@ -185,6 +198,8 @@ export async function buildApp() {
   await app.register(knowledgeRoutes, { prefix: `${prefix}/knowledge` })
   // Demo randevuları (stayline.net) + platform yönetimi
   await app.register(demoRoutes, { prefix: `${prefix}/demo` })
+  // Kişisel veri başvuruları (KVKK m.11): dökümünü ver, kalıcı sil
+  await app.register(privacyRoutes, { prefix: `${prefix}/privacy` })
   // Otel programı (PMS) bağlantısı
   await app.register(pmsRoutes, { prefix: `${prefix}/pms` })
   // Panelin canlı güncelleme akışı
